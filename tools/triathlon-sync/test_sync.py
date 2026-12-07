@@ -7,6 +7,7 @@ from destinations import (CalendarWatch, GarminWorkouts, GoogleCalendar, apply_c
                           calendar_body, garmin_body)
 from plan import Activity, booking_window, build_plan, place_sessions, workout_buffers
 from sync import HERE, load_config
+from training_status import training_snapshot
 
 
 class TriathlonSyncTest(unittest.TestCase):
@@ -45,7 +46,7 @@ class TriathlonSyncTest(unittest.TestCase):
         self.assertLess(after_gap.minutes, initial.minutes)
         long_rides = [s.minutes for s in self.plan if s.title == "Long ride"]
         self.assertGreaterEqual(len(set(long_rides)), 5)
-        self.assertIn(120, long_rides)
+        self.assertIn(185, long_rides)
 
     def test_early_ride_replaces_its_planned_slot(self):
         saturday = date(2026, 12, 12)
@@ -72,13 +73,13 @@ class TriathlonSyncTest(unittest.TestCase):
         ride = next(s for s in self.sessions if s.key == brick.after)
         self.assertEqual(brick.start, ride.start + timedelta(minutes=ride.minutes + 5))
 
-    def test_blocked_weekend_long_ride_and_brick_move_to_thursday(self):
+    def test_blocked_weekend_long_ride_and_brick_move_around_midweek_quality(self):
         brick = next(s for s in self.sessions if s.title == "Brick run")
         ride = next(s for s in self.sessions if s.key == brick.after)
         begin = ride.start.replace(hour=0, minute=0)
         revised = place_sessions(self.plan, self.config, self.now, [(begin, begin + timedelta(days=1))])
         matched = {s.key: s for s in revised}
-        self.assertEqual(matched[ride.key].day, ride.day - timedelta(days=3))
+        self.assertEqual(matched[ride.key].day, ride.day - timedelta(days=4))
         self.assertEqual(matched[brick.key].start,
                          matched[ride.key].start + timedelta(minutes=ride.minutes + 5))
 
@@ -131,13 +132,43 @@ class TriathlonSyncTest(unittest.TestCase):
         self.assertEqual(swim.start.strftime("%H:%M"), "07:30")
 
     def test_brick_books_transition_once_and_long_padding_at_end(self):
-        brick = next(s for s in self.sessions if s.after and s.minutes == 18)
+        brick = next(s for s in self.sessions if s.after and s.minutes == 35)
         ride = next(s for s in self.sessions if s.key == brick.after)
         ride_start, ride_end = booking_window(ride)
         brick_start, brick_end = booking_window(brick)
         self.assertEqual(ride_start, ride.start - timedelta(minutes=20))
         self.assertEqual(ride_end, brick_start)
         self.assertEqual(brick_end, brick.start + timedelta(minutes=brick.minutes + 20))
+
+    def test_peak_week_and_early_long_ride_gate(self):
+        peak = [s for s in self.plan if date(2027, 3, 1) <= s.day <= date(2027, 3, 7)]
+        self.assertTrue(540 <= sum(s.minutes for s in peak) <= 575)
+        self.assertTrue(any(s.open_water for s in peak))
+        bike = next(s for s in peak if s.title == "Bike race-effort intervals")
+        run = next(s for s in peak if s.title == "Run race-effort intervals")
+        self.assertGreaterEqual((bike.day - run.day).days, 2)
+        near = build_plan(self.config, date(2027, 3, 2), [])
+        long = next(s for s in near if s.day == date(2027, 3, 7) and s.sport == "cycling")
+        self.assertEqual(long.minutes, 65)
+
+    def test_pinned_ride_keeps_start_and_makes_room_for_brick(self):
+        from dataclasses import replace
+        run = next(s for s in self.sessions if s.after and s.minutes == 35)
+        ride = next(s for s in self.sessions if s.key == run.after)
+        fixed_ride = replace(ride, fixed=True, buffers=(20, 20))
+        revised = place_sessions([fixed_ride, run], self.config, self.now, [])
+        self.assertEqual(revised[0].start, ride.start)
+        self.assertEqual(booking_window(revised[0])[1], booking_window(revised[1])[0])
+
+    def test_dashboard_keeps_completed_rescheduled_slot(self):
+        bike = next(s for s in self.sessions if s.sport == "cycling")
+        now = bike.start + timedelta(days=1)
+        history = [Activity(bike.day - timedelta(days=1), "cycling", 36)]
+        previous = [{"key": bike.key, "day": bike.day.isoformat(), "sport": "cycling",
+                     "minutes": 45, "distance": 0}]
+        stats, _ = training_snapshot(self.config, now, history, [], [self.swim], set(), previous)
+        self.assertEqual((stats["completed"], stats["required"], stats["execution"]), (1, 2, 80))
+        self.assertEqual(stats["active_minutes"], 36)
 
     def test_manual_deletion_is_sticky_and_automatic_delete_is_not(self):
         watch = CalendarWatch({}, Mock())

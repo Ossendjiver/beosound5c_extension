@@ -11,6 +11,7 @@ from plan import DAY, booking_window, workout_buffers, workout_title
 OWNER = "bs5c-triathlon"
 SCOPE = ["https://www.googleapis.com/auth/calendar.events"]
 PREFIX = re.compile(r"^\d{2}\.\d{2}\.(?:Swim|Bike|Run)\.\d{2}\b")
+NOTE_SUFFIX = " · BS5C"
 
 
 def digest(value):
@@ -215,6 +216,7 @@ class GoogleCalendar:
                         for a in event.get("attendees", []))
         ]
         exercise = re.compile(config["exercise_title_pattern"])
+        reminders = {title.casefold() for title in config.get("non_blocking_all_day_titles", [])}
         busy, existing_races = [], set()
         matches = {
             (key, date.fromisoformat(race["date"])): re.compile(race["calendar_match"], re.I)
@@ -226,7 +228,8 @@ class GoogleCalendar:
             for (key, day), pattern in matches.items():
                 if start.astimezone(self.tz).date() == day and pattern.search(summary):
                     existing_races.add(f"race-{key}")
-            if event.get("transparency") != "transparent" and not exercise.search(summary):
+            reminder = "date" in event["start"] and summary.casefold() in reminders
+            if event.get("transparency") != "transparent" and not exercise.search(summary) and not reminder:
                 busy.append((start, google_time(event["end"], self.tz)))
         return busy, existing_races
 
@@ -375,7 +378,7 @@ class GarminWorkouts:
             if start > 10000:
                 raise ValueError("Garmin workout pagination exceeded 10000 records")
 
-    def scheduled(self, first, last, ids):
+    def scheduled(self, first, last, ids, notes=None):
         month = first.replace(day=1)
         items = {}
         seen_schedules = set()
@@ -384,6 +387,10 @@ class GarminWorkouts:
             if not isinstance(payload.get("calendarItems"), list):
                 raise ValueError("Unexpected Garmin calendar response")
             for item in payload["calendarItems"]:
+                title = item.get("title") or item.get("noteName") or ""
+                if (notes is not None and item.get("itemType") == "note" and PREFIX.match(title)
+                        and title.endswith(NOTE_SUFFIX) and date.fromisoformat(item["date"]) >= first):
+                    notes[item["id"]] = (item["date"], title)
                 identifier = str(item.get("workoutId"))
                 if item.get("itemType") != "workout" or identifier not in ids:
                     continue
@@ -399,13 +406,23 @@ class GarminWorkouts:
         variants = self.library()
         ids = {identifier for by_id in variants.values() for identifier in by_id}
         edited_ids = {identifier for key in edited for identifier in variants.get(key, {})}
-        scheduled = self.scheduled(first - DAY if edited_ids else first, last, ids)
+        notes = {}
+        scheduled = self.scheduled(first - DAY if edited_ids else first, last, ids, notes)
         scheduled = {identifier: [(day, entry) for day, entry in entries
                                   if day >= first or identifier in edited_ids]
                      for identifier, entries in scheduled.items()}
         keep = set()
         for session in sessions:
             if session.sport == "race":
+                continue
+            if session.open_water:
+                title = f"{session.prefix} {workout_title(session)}{NOTE_SUFFIX}"
+                day = session.day.isoformat()
+                matches = [key for key, entry in notes.items() if entry == (day, title)]
+                if matches:
+                    notes.pop(matches[0])
+                else:
+                    self.client.create_calendar_note(day, title, session.notes)
                 continue
             body = garmin_body(session, pool_length)
             existing = variants.get(session.key, {})
@@ -427,3 +444,6 @@ class GarminWorkouts:
             for _, schedule_id in entries:
                 if schedule_id not in keep:
                     self.client.unschedule_workout(schedule_id)
+        for note_id, (day, _) in notes.items():
+            if day >= first.isoformat():
+                self.client.delete_calendar_note(note_id)

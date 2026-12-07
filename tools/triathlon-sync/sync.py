@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from destinations import CalendarWatch, GarminWorkouts, GoogleCalendar, SCOPE, apply_calendar_timing, digest
 from plan import Activity, DAY, SPORTS, build_plan, from_garmin, place_sessions, plan_end
+from training_status import training_snapshot
 
 
 HERE = Path(__file__).resolve().parent
@@ -176,6 +177,11 @@ def run_sync(config, state, apply):
             GarminWorkouts(garmin).reconcile(sessions, first, scan_end, config["pool_length_m"], edited)
             save_state(horizon_file, desired_end.isoformat())
         calendar.reconcile([s for s in sessions if s.key not in existing_races], first, events, watch, edited)
+        training_slots = state / "training-week-slots.json"
+        previous = json.loads(training_slots.read_text()) if training_slots.exists() else []
+        status, slots = training_snapshot(config, now, history, events, sessions, suppressed, previous)
+        save_state(training_slots, json.dumps(slots))
+        save_state(state / "training-status.json", json.dumps(status))
         moves = {key: day for key, day in moves.items() if today - 7 * DAY <= day <= today}
         moves.update({s.key.removesuffix("-reflow"): s.day for s in sessions if s.sport != "race"
                       and s.day != date.fromisoformat(s.key[:10])})

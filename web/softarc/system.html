@@ -22,6 +22,7 @@
             document.write('<script src="system-mocks.js"><\/script>');
     </script>
 
+    <link rel="stylesheet" href="system-training.css">
     <style>
         * {
             margin: 0;
@@ -1030,10 +1031,10 @@
         <nav class="section-nav">
             <div class="section-tab active" data-section="info">Info</div>
             <div class="section-tab" data-section="services">Services</div>
-            <div class="section-tab" data-section="remotes">Remotes</div>
             <div class="section-tab" data-section="people">People</div>
             <div class="section-tab" data-section="playback">Playback</div>
             <div class="section-tab" data-section="config">Config</div>
+            <div class="section-tab" data-section="training">Training</div>
         </nav>
 
         <!-- Info Section -->
@@ -1169,6 +1170,43 @@
             </div>
         </div>
 
+        <div class="section-content training-section" id="training">
+            <div class="training-message" id="training-message" role="status">Loading training…</div>
+            <div class="training-dashboard" id="training-dashboard" hidden>
+                <header class="training-header">
+                    <h2 id="training-week">This week</h2>
+                    <div class="training-race" id="training-race"></div>
+                </header>
+                <div class="training-metrics">
+                    <article class="training-card training-completion">
+                        <div class="training-ring" id="training-ring" aria-hidden="true"></div>
+                        <div><span class="training-label">Workouts</span><strong id="training-done"></strong></div>
+                    </article>
+                    <article class="training-card training-metric">
+                        <span class="training-label">Active time</span>
+                        <strong id="training-time"></strong>
+                        <small id="training-target"></small>
+                    </article>
+                    <article class="training-card training-metric">
+                        <span class="training-label">Plan execution</span>
+                        <strong id="training-execution"></strong>
+                        <small>Target time or distance</small>
+                    </article>
+                </div>
+                <div class="training-detail">
+                    <article class="training-card training-sports" id="training-sports" aria-label="Workouts by sport"></article>
+                    <article class="training-card training-load">
+                        <h3>Active time · 4 weeks</h3>
+                        <div class="training-bars" id="training-bars"></div>
+                    </article>
+                </div>
+                <footer class="training-footer">
+                    <div><span class="training-label">Next up</span><strong id="training-next"></strong></div>
+                    <span id="training-updated"></span>
+                </footer>
+            </div>
+        </div>
+
         <div class="nav-hint">
             <span><span class="key">LEFT/RIGHT</span> Sections</span>
             <span><span class="key">WHEEL</span> Scroll / Select</span>
@@ -1202,6 +1240,7 @@
         </div>
     </div>
 
+    <script src="system-training.js"></script>
     <script>
         // API base — works from both the device's own Chromium (localhost)
         // and external browsers (uses actual device hostname)
@@ -1856,7 +1895,7 @@
 
         class SystemPanel {
             constructor() {
-                this.sections = ['info', 'services', 'remotes', 'people', 'playback', 'config'];
+                this.sections = ['info', 'services', 'people', 'playback', 'config', 'training'];
                 this.currentSection = 0;
                 this.inputWs = null;
                 this.serviceStatus = {};
@@ -1936,7 +1975,6 @@
 
                 this.connectInputWebSocket();
                 this.fetchPeople();
-                this.fetchBTRemotes();
                 this.checkUpdate();
                 this.maybeOpenConfigTab();
 
@@ -2208,6 +2246,9 @@
                 });
 
                 const section = this.sections[this.currentSection];
+
+                if (section === 'training') window.systemTraining.start();
+                else window.systemTraining.stop();
 
                 // Start/stop subcard refresh
                 if (section === 'services') {
@@ -3005,6 +3046,7 @@
             }
 
             destroy() {
+                window.systemTraining.stop();
                 if (this._intervals) {
                     this._intervals.forEach(id => clearInterval(id));
                     this._intervals = null;

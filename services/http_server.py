@@ -8,9 +8,12 @@ JS, CSS, etc.).  This is appropriate for a local kiosk app.
 """
 
 import http.server
+from ipaddress import ip_address
+from pathlib import Path
 import sys
 import urllib.request
 import urllib.error
+from urllib.parse import urlsplit
 
 sys.path.insert(0, __file__.rsplit('/', 1)[0])  # ensure services/ is on path
 from lib.endpoints import input_url  # noqa: E402
@@ -66,6 +69,31 @@ def _proxy_to_input(handler, method: str) -> bool:
 
 
 class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
+    def _training_status(self, head=False):
+        host = self.headers.get('Host', '').lower()
+        host_name = host.split(']:', 1)[0] + ']' if host.startswith('[') and ']:' in host else host
+        if not host_name.startswith('['):
+            host_name = host_name.split(':', 1)[0]
+        if (not ip_address(self.client_address[0]).is_loopback
+                or host_name not in ('localhost', '127.0.0.1', '[::1]')
+                or self.headers.get('Sec-Fetch-Site') == 'cross-site'):
+            self.send_error(403, 'Training data is available on the BS5C display')
+            return
+        path = Path.home() / '.local/state/bs5c-triathlon/training-status.json'
+        try:
+            body = path.read_bytes()
+        except OSError:
+            self.send_error(404, 'Training sync has not published a summary')
+            return
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+        self.end_headers()
+        if not head:
+            self.wfile.write(body)
+
     def _redirect_config(self):
         self.send_response(302)
         self.send_header('Location', '/softarc/config.html')
@@ -79,6 +107,9 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        if urlsplit(self.path).path == '/training-status.json':
+            self._training_status()
+            return
         if self.path == '/config':
             self._redirect_config()
             return
@@ -87,6 +118,9 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_HEAD(self):
+        if urlsplit(self.path).path == '/training-status.json':
+            self._training_status(head=True)
+            return
         if self.path == '/config':
             self._redirect_config()
             return

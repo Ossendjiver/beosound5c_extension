@@ -31,6 +31,7 @@ class Session:
     fixed: bool = False
     duration_locked: bool = False
     buffers: tuple[int, int] | None = None
+    open_water: bool = False
 
 
 def workout_title(session):
@@ -90,23 +91,23 @@ def from_garmin(rows, first, today):
 # Saturday run (min), Sunday ride (min), and optional transition run (min).
 WEEK_TARGETS = (
     (750, 32, 45, 950, 45, 65, 0),
-    (850, 36, 52, 1100, 48, 75, 0),
-    (1000, 40, 60, 1250, 52, 85, 10),
-    (850, 34, 48, 1050, 44, 70, 0),
+    (850, 38, 55, 1100, 52, 80, 0),
+    (1000, 45, 65, 1250, 60, 95, 12),
+    (1050, 45, 70, 1350, 65, 110, 15),
     (950, 40, 58, 1250, 48, 85, 0),
-    (800, 30, 45, 1050, 42, 75, 0),
-    (1150, 42, 65, 1450, 55, 95, 12),
-    (1300, 45, 70, 1650, 58, 110, 15),
-    (1050, 38, 55, 1400, 46, 80, 0),
+    (850, 32, 50, 1100, 50, 100, 0),
+    (1200, 48, 70, 1500, 73, 120, 20),
+    (1400, 53, 75, 1700, 85, 125, 25),
+    (1050, 38, 55, 1400, 46, 85, 0),
     (650, 20, 35, 850, 30, 55, 0),
-    (1000, 34, 55, 1400, 48, 85, 10),
-    (1300, 42, 65, 1750, 60, 105, 15),
+    (1300, 42, 65, 1600, 76, 125, 20),
+    (1500, 50, 75, 1850, 85, 150, 25),
 )
 
 HALF_TARGETS = (
-    (1450, 45, 70, 1900, 65, 120, 18),
-    (1550, 48, 68, 2000, 62, 105, 14),
-    (1250, 38, 50, 1500, 35, 70, 0),
+    (1400, 55, 80, 1900, 90, 185, 35),
+    (1300, 42, 58, 2000, 64, 110, 15),
+    (1100, 35, 45, 1350, 32, 70, 0),
 )
 
 SLOTS = {
@@ -120,7 +121,8 @@ SLOTS = {
 
 # One controlled quality session in selected build weeks. Friday swim uses
 # longer aerobic repeats and Saturday club keeps the easy effort target.
-QUALITY_WEEKS = {1: 2, 2: 1, 6: 2, 7: 1, 11: 2, 12: 1, 13: 2}
+QUALITY_WEEKS = {1, 2, 3, 6, 7, 10, 11, 12, 13}
+OPEN_WATER_WEEKS = {10, 12, 13}
 
 
 def plan_end(config):
@@ -137,8 +139,8 @@ def phase(day, race_a, race_b, half):
     if 0 < (day - race_a).days <= 7:
         return "recovery", 1.0
     if day > race_a:
-        if half and 0 < (half - day).days <= 8:
-            return "70.3 taper", 0.55 if (half - day).days <= 3 else 0.70
+        if half and 0 < (half - day).days <= 13:
+            return "70.3 taper", 0.55 if (half - day).days <= 3 else 0.80
         if day <= race_a + 14 * DAY:
             return "return to training", 1.0
         return "build", 1.0
@@ -182,7 +184,7 @@ def training_trend(history, sport, today, races):
                 a.minutes >= max(60, median(comparable) * 1.6 if comparable else 90)
                 for a in latest)
     benchmarks = sorted((reference_load(a) for a in latest if reference_load(a) > 0), reverse=True)
-    long_session = median(benchmarks[:2]) if len(benchmarks) >= 2 else 0
+    long_session = max(benchmarks, default=0)
     return LoadTrend(1.10 if improving else 1.0, long_session, len(active_days), setback, heavy)
 
 
@@ -211,11 +213,9 @@ def time_steps(minutes, title, quality, week):
     main = minutes - warm - cool
     steps = [("warmup", "time", warm * 60, "Build gradually from easy")]
     if quality:
-        repeats = 3 if week >= 6 else 2
-        recovery = 2
-        effort = min(8, (main - (repeats - 1) * recovery) // repeats)
-        effort_note = ("Controlled 70.3 race effort" if week >= len(WEEK_TARGETS)
-                       else "Controlled Olympic race effort")
+        repeat_length, recovery, effort_note = quality
+        repeats = 2
+        effort = min(repeat_length, (main - recovery) // repeats)
         for index in range(repeats):
             if index:
                 steps.append(("recovery", "time", recovery * 60, "Easy recovery"))
@@ -226,6 +226,15 @@ def time_steps(minutes, title, quality, week):
         steps.append(("interval", "time", main * 60, effort))
     steps.append(("cooldown", "time", cool * 60, "Ease off"))
     return tuple(steps)
+
+
+def race_effort(week, sport, label):
+    if label == "70.3 taper":
+        return (5 if sport == "cycling" else 3, 2, "Controlled 70.3 race effort")
+    if sport == "cycling":
+        return (12 if week < 6 else 18, 4, "Steady 70.3 race effort")
+    note = "Controlled 70.3 race effort" if week >= 10 else "Controlled Olympic race effort"
+    return (8 if week < 6 else 12, 3, note)
 
 
 def adjusted_target(target, sport, trend, day, today, phase_label, phase_factor, heavy):
@@ -283,40 +292,62 @@ def build_plan(config, today, history, moves=None):
         label, taper = phase(day, race_a, race_b, half)
         trend = trends[sport]
         value, reduced = adjusted_target(target, sport, trend, day, today, label, taper, heavy)
+        if weekday in (5, 6) and 0 <= (day - today).days <= 10 and label == "build":
+            # A distant session is a target. A near-term long session earns its
+            # duration from recent completed work, including an easy restart.
+            entry = 65 if sport == "cycling" else 50
+            step = 25 if sport == "cycling" else 15
+            value = min(value, max(entry, trend.long_session + step if trend.recent_count >= 2 else entry))
         return_days = (day - setbacks.get(sport, date.min)).days
         if return_days <= 7:
             value *= 0.65
             reduced = True
-        quality = (QUALITY_WEEKS.get(week) == weekday and label == "build"
-                   and not reduced and trend.recent_count >= 3 and value >= 30)
+        quality = (weekday in (1, 2) and not reduced and value >= 28
+                   and ((week in QUALITY_WEEKS and label == "build" and
+                         (trend.recent_count >= 2 or day > today + 10 * DAY))
+                        or label == "70.3 taper"))
         if quality:
             title = "Bike race-effort intervals" if sport == "cycling" else "Run race-effort intervals"
         block = f"Week {week + 1} of 12" if week < 12 else f"70.3 lead-in · Week {week - 11}"
         notes = f"{block} · {label.capitalize()}."
         if reduced:
             notes += " Reduced load for a recent setback or unusually long effort."
+        open_water = weekday == 0 and week in OPEN_WATER_WEEKS and not reduced and label != "recovery"
         if sport == "swimming":
             easy = label != "build" or reduced
-            steps = swim_steps(value, config["pool_length_m"], weekday == 0, easy, week)
+            steps = swim_steps(value, config["pool_length_m"], weekday == 0 and not open_water, easy, week)
             distance = sum(amount for _, unit, amount, _ in steps if unit == "distance")
             rest = sum(amount for _, unit, amount, _ in steps if unit == "time")
             minutes = max(12, round(distance * 0.032 + rest / 60 + 5))
             notes += f" {distance} m total. "
             notes += ("Practise sighting and relaxed form." if weekday == 0 else
                       "Build relaxed endurance with longer repeats.")
+            if open_water:
+                title = "Open water"
+                notes += (" Join a supervised session or an organised group. Practise sighting,"
+                          " buoy turns and a sustained controlled 70.3 effort. Use the pool"
+                          " sets below when a group or suitable conditions are unavailable.")
         else:
             minutes = max(10, round(value))
-            steps = time_steps(minutes, title, quality, week)
+            steps = time_steps(minutes, title, race_effort(week, sport, label) if quality else None, week)
             if label != "build" or reduced:
                 notes += " Keep the effort easy."
             elif title == "Long ride":
                 notes += " Practise race fuelling and kit."
         sequence = 1 if weekday in (0, 1, 2) else 2
-        sessions.append(Session(f"{day.isoformat()}-{sport}", day, sport, title, minutes, notes, steps,
-                                prefix=workout_prefix(week, sport, sequence)))
+        # Keep a day between Tuesday's and the bike's structured efforts. The
+        # original Wednesday slot key keeps existing calendar events stable.
+        actual_day = day + DAY if quality and weekday == 2 else day
+        sessions.append(Session(f"{day.isoformat()}-{sport}", actual_day, sport, title, minutes, notes, steps,
+                                prefix=workout_prefix(week, sport, sequence), open_water=open_water))
 
         brick = targets[-1]
         run_trend = trends["running"]
+        if weekday == 6 and 0 <= (day - today).days <= 10:
+            if minutes < 100 or run_trend.long_session < 50:
+                brick = min(brick, 12)
+            elif minutes < 150 or run_trend.long_session < 65:
+                brick = min(brick, 25)
         if (weekday == 6 and brick and label == "build" and not reduced and not run_trend.setback
                 and (day - setbacks.get("running", date.min)).days > 7):
             notes = f"{block} · Bike-to-run transition. Easy effort on tired legs."
@@ -388,19 +419,26 @@ def reflow_week(sessions, history, week_start, today, races, phase_args, moves):
 
 def place_sessions(sessions, config, now, busy):
     scheduled = [s for s in sessions if s.fixed]
+    first_fixed_booking = len(busy)
     busy.extend(booking_window(s) for s in scheduled)
     bricks = {s.after: s for s in sessions if s.after and not s.fixed}
     displaced = []
 
-    for ride in tuple(scheduled):
+    for index, ride in enumerate(tuple(scheduled)):
         brick = bricks.get(ride.key)
-        if brick:
+        if brick and not ride.duration_locked:
             start = ride.start + timedelta(minutes=ride.minutes + 5)
+            before, after = workout_buffers(ride)
+            ride_only = replace(ride, buffers=(before, 0))
             child = replace(brick, day=ride.day, start=start,
-                            buffers=(5, max(workout_buffers(ride))))
+                            buffers=(5, max(after, workout_buffers(brick)[1])))
             begin, end = booking_window(child)
-            if not any(begin < finish and end > active for active, finish in busy):
+            booking_index = first_fixed_booking + index
+            if not any(begin < finish and end > active
+                       for k, (active, finish) in enumerate(busy) if k != booking_index):
+                scheduled[index] = ride_only
                 scheduled.append(child)
+                busy[booking_index] = booking_window(ride_only)
                 busy.append((begin, end))
 
     def place(session, day, brick):
@@ -445,10 +483,13 @@ def place_sessions(sessions, config, now, busy):
     occupied_days = {s.day for s in scheduled}
     for session in displaced:
         # Thursday is normally light, and keeps the weekend anchors in place.
-        alternative = session.day - 3 * DAY
-        if (session.day.weekday() == 6 and alternative > now.date()
-                and alternative not in occupied_days
-                and all(abs((alternative - race).days) > 2 for race in race_days)
-                and place(session, alternative, bricks.get(session.key))):
-            occupied_days.add(alternative)
+        if session.day.weekday() != 6:
+            continue
+        for offset in (3, 4):
+            alternative = session.day - offset * DAY
+            if (alternative > now.date() and alternative not in occupied_days
+                    and all(abs((alternative - race).days) > 2 for race in race_days)
+                    and place(session, alternative, bricks.get(session.key))):
+                occupied_days.add(alternative)
+                break
     return sorted(scheduled, key=lambda s: (s.day, s.start or now))

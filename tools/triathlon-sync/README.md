@@ -22,6 +22,12 @@ Workout names start with the block length, week number, sport and slot number fo
 
 The title shows active workout minutes. Calendar reserves 25 minutes on either side of pool swims for travel and changing. Runs and rides reserve 10 minutes on either side for up to 45 active minutes, 15 for up to 75, and 20 for longer workouts. A bike-to-run brick has preparation before the ride, one five-minute transition, and recovery after the run. The full booking is checked for availability, and its description shows the active time. Preferred swim and club times refer to the active start.
 
+The revised build targets a peak around nine to nine and a half active hours in the week ending 7 March, with a 185-minute ride and a 35-minute transition run if recent work supports those durations. The two Olympic race weeks replace the normal hard sessions. Selected weeks separate Tuesday quality running and Thursday bike race-effort blocks. The Geelong taper reduces volume and retains brief race-effort efforts. Selected second swims are scheduled as supervised open-water sessions, with pool sets in the Calendar description and a Garmin Calendar note. Open-water bookings do not imply a group has been booked.
+
+Use the optional `non_blocking_all_day_titles` setting for exact names of calendar reminders that occupy an all-day slot but should not block training. Timed events with the same names remain busy.
+
+In System → Training, the BS5C shows weekly completion by sport, active time, four-week trend, upcoming workout and race. Plan execution averages completed time or swim distance as a percentage of the matched target, capped at 100% per workout. The dashboard reads a private snapshot refreshed by the hourly sync and available only in the local kiosk.
+
 Training references are Dermott Hayes’s 12-week *Conquer Your First 70.3!* (April 2020) and eight-week *Middle Prep in 8 Weeks!* (July 2017).
 
 ## Install on the BS5C
