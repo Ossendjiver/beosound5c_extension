@@ -1,0 +1,34 @@
+{
+  "start": "2026-12-07",
+  "timezone": "Australia/Melbourne",
+  "google_calendar_id": "primary",
+  "pool_length_m": 25,
+  "weekday_times": ["06:30", "17:30"],
+  "weekend_times": ["08:00", "10:00", "16:00"],
+  "morning_sessions": {
+    "4": ["06:30", "07:30", "08:30"],
+    "5": ["08:30"]
+  },
+  "exercise_title_pattern": "(?i)\\b(?:gym|swim(?:ming)?|pool (?:session|training)|run club|parkrun|(?:easy|long|tempo|trail) run|running|bike|cycling|(?:easy|long|group) ride|triathlon|strength(?: training)?|yoga|pilates|workout|exercise|intervals|brick session)\\b|(?i:^run$|^ride$)",
+  "recovery_days": 7,
+  "races": {
+    "B": {
+      "date": "2027-01-10",
+      "name": "2XU Race 2 — Olympic Triathlon (B)",
+      "location": "St Kilda, Victoria",
+      "calendar_match": "2xu.*race\\s+2\\b"
+    },
+    "A": {
+      "date": "2027-02-07",
+      "name": "2XU Race 3 — Olympic Triathlon (A)",
+      "location": "Sandringham, Victoria",
+      "calendar_match": "2xu.*race\\s+3\\b"
+    },
+    "H": {
+      "date": "2027-03-21",
+      "name": "Half Ironman · 70.3 target",
+      "location": "",
+      "calendar_match": "half[ -]?iron|70[.]3|middle.distance"
+    }
+  }
+}

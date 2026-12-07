@@ -1,0 +1,204 @@
+from datetime import date, datetime, timedelta
+import unittest
+from unittest.mock import Mock
+from zoneinfo import ZoneInfo
+
+from destinations import (CalendarWatch, GarminWorkouts, GoogleCalendar, apply_calendar_timing,
+                          calendar_body, garmin_body)
+from plan import Activity, booking_window, build_plan, place_sessions, workout_buffers
+from sync import HERE, load_config
+
+
+class TriathlonSyncTest(unittest.TestCase):
+    def setUp(self):
+        self.config = load_config(HERE / "config.example.json")
+        self.tz = ZoneInfo(self.config["timezone"])
+        self.now = datetime(2026, 12, 7, tzinfo=self.tz)
+        self.first = self.now.date()
+        self.last = date(2027, 3, 21)
+        self.plan = build_plan(self.config, self.first, [])
+        self.sessions = place_sessions(self.plan, self.config, self.now, [])
+        self.swim = next(session for session in self.sessions if session.title == "Friday pool swim")
+        self.club = next(session for session in self.sessions if session.title == "Run club")
+
+    def test_races_and_morning_preferences(self):
+        races = [s.day for s in self.sessions if s.sport == "race"]
+        self.assertEqual(races, [date(2027, 1, 10), date(2027, 2, 7), date(2027, 3, 21)])
+        self.assertEqual(self.sessions[-1].day, self.last)
+        self.assertEqual((self.swim.start.weekday(), self.swim.start.strftime("%H:%M")), (4, "06:30"))
+        self.assertEqual((self.club.start.weekday(), self.club.start.strftime("%H:%M")), (5, "08:30"))
+
+        busy = [(s.start, s.start + timedelta(hours=1)) for s in (self.swim, self.club)]
+        adjusted = {s.key: s for s in place_sessions(self.plan, self.config, self.now, busy)}
+        self.assertEqual(adjusted[self.swim.key].start.strftime("%H:%M"), "08:30")
+        self.assertNotIn(self.club.key, adjusted)
+
+    def test_history_changes_volume(self):
+        earlier = [Activity(self.first - timedelta(days=days), "cycling", 45)
+                   for days in (16, 20, 24, 28)]
+        improving = earlier + [Activity(self.first - timedelta(days=days), "cycling", 80)
+                               for days in (2, 5, 9)]
+        initial = next(s for s in self.plan if s.sport == "cycling")
+        after_gain = next(s for s in build_plan(self.config, self.first, improving) if s.sport == "cycling")
+        after_gap = next(s for s in build_plan(self.config, self.first, earlier) if s.sport == "cycling")
+        self.assertGreater(after_gain.minutes, initial.minutes)
+        self.assertLess(after_gap.minutes, initial.minutes)
+        long_rides = [s.minutes for s in self.plan if s.title == "Long ride"]
+        self.assertGreaterEqual(len(set(long_rides)), 5)
+        self.assertIn(120, long_rides)
+
+    def test_early_ride_replaces_its_planned_slot(self):
+        saturday = date(2026, 12, 12)
+        sunday = date(2026, 12, 13)
+        history = [Activity(saturday, "cycling", 65)]
+        revised = build_plan(self.config, saturday, history)
+        self.assertFalse(any(s.day == sunday and s.sport == "cycling" for s in revised))
+        self.assertTrue(any(s.day == saturday and s.title == "Run club" for s in revised))
+
+    def test_missed_swim_uses_free_day_and_is_credited_when_completed(self):
+        monday = date(2026, 12, 7)
+        tuesday = date(2026, 12, 8)
+        thursday = date(2026, 12, 10)
+        expected = f"{monday.isoformat()}-swimming-reflow"
+        revised = build_plan(self.config, tuesday, [])
+        self.assertEqual(next(s.day for s in revised if s.key == expected), thursday)
+        history = [Activity(thursday, "swimming", 25, 750)]
+        completed = build_plan(self.config, thursday, history, {expected.removesuffix("-reflow"): thursday})
+        self.assertFalse(any(s.key == expected for s in completed))
+        self.assertTrue(any(s.title == "Friday pool swim" for s in completed))
+
+    def test_brick_starts_five_minutes_after_ride(self):
+        brick = next(s for s in self.sessions if s.title == "Brick run")
+        ride = next(s for s in self.sessions if s.key == brick.after)
+        self.assertEqual(brick.start, ride.start + timedelta(minutes=ride.minutes + 5))
+
+    def test_blocked_weekend_long_ride_and_brick_move_to_thursday(self):
+        brick = next(s for s in self.sessions if s.title == "Brick run")
+        ride = next(s for s in self.sessions if s.key == brick.after)
+        begin = ride.start.replace(hour=0, minute=0)
+        revised = place_sessions(self.plan, self.config, self.now, [(begin, begin + timedelta(days=1))])
+        matched = {s.key: s for s in revised}
+        self.assertEqual(matched[ride.key].day, ride.day - timedelta(days=3))
+        self.assertEqual(matched[brick.key].start,
+                         matched[ride.key].start + timedelta(minutes=ride.minutes + 5))
+
+    def test_prefix_counts_each_discipline_and_lead_in_separately(self):
+        prefixes = {s.prefix for s in self.sessions if s.sport != "race"}
+        self.assertEqual(len(prefixes), sum(s.sport != "race" for s in self.sessions))
+        bike = next(s for s in self.sessions if s.sport == "cycling")
+        self.assertEqual(bike.prefix, "12.01.Bike.01")
+        self.assertEqual(calendar_body(bike, self.tz)["summary"], "12.01.Bike.01 · Endurance (45min)")
+        self.assertTrue(any(prefix.startswith("03.01.") for prefix in prefixes))
+
+    def test_calendar_move_preserves_time_and_prefix(self):
+        bike = next(s for s in self.sessions if s.sport == "cycling")
+        event = calendar_body(bike, self.tz)
+        shift = timedelta(days=1, hours=3)
+        begin, end = booking_window(bike)
+        moved_to = bike.start + shift
+        event["start"]["dateTime"] = (begin + shift).isoformat()
+        event["end"]["dateTime"] = (end + shift).isoformat()
+        planned, edited = apply_calendar_timing([bike], [event], set(), self.now, lambda key: None)
+        revised = place_sessions(planned, self.config, self.now, [])
+        self.assertEqual(edited, {bike.key})
+        self.assertEqual(revised[0].start, moved_to)
+        self.assertEqual(revised[0].day, moved_to.date())
+        self.assertEqual(revised[0].prefix, bike.prefix)
+        next_plan, _ = apply_calendar_timing([bike], [calendar_body(revised[0], self.tz)], set(),
+                                              self.now, lambda key: None)
+        self.assertEqual(next_plan[0].start, moved_to)
+
+    def test_calendar_resize_changes_timed_workout(self):
+        bike = next(s for s in self.sessions if s.sport == "cycling")
+        event = calendar_body(bike, self.tz)
+        begin, _ = booking_window(bike)
+        event["end"]["dateTime"] = (begin + timedelta(minutes=27 + sum(workout_buffers(bike)))).isoformat()
+        revised, _ = apply_calendar_timing([bike], [event], set(), self.now, lambda key: None)
+        self.assertEqual(revised[0].minutes, 27)
+        self.assertTrue(revised[0].duration_locked)
+        self.assertEqual(sum(amount for _, _, amount, _ in revised[0].steps), 27 * 60)
+
+    def test_calendar_books_swim_padding_and_avoids_buffer_conflicts(self):
+        start, finish = booking_window(self.swim)
+        body = calendar_body(self.swim, self.tz)
+        self.assertEqual(start, self.swim.start - timedelta(minutes=25))
+        self.assertEqual(finish - start, timedelta(minutes=self.swim.minutes + 50))
+        self.assertEqual(body["start"]["dateTime"], start.isoformat())
+        self.assertIn("Active workout 06:30", body["description"])
+        busy = [(start, start + timedelta(minutes=5))]
+        shifted = place_sessions(self.plan, self.config, self.now, busy)
+        swim = next(s for s in shifted if s.key == self.swim.key)
+        self.assertEqual(swim.start.strftime("%H:%M"), "07:30")
+
+    def test_brick_books_transition_once_and_long_padding_at_end(self):
+        brick = next(s for s in self.sessions if s.after and s.minutes == 18)
+        ride = next(s for s in self.sessions if s.key == brick.after)
+        ride_start, ride_end = booking_window(ride)
+        brick_start, brick_end = booking_window(brick)
+        self.assertEqual(ride_start, ride.start - timedelta(minutes=20))
+        self.assertEqual(ride_end, brick_start)
+        self.assertEqual(brick_end, brick.start + timedelta(minutes=brick.minutes + 20))
+
+    def test_manual_deletion_is_sticky_and_automatic_delete_is_not(self):
+        watch = CalendarWatch({}, Mock())
+        event = calendar_body(self.club, self.tz) | {"id": "club"}
+        watch.published(self.club.key, "club", self.club.day)
+        self.assertEqual(watch.deletions([], self.first, commit=True), {self.club.key})
+        self.assertEqual(watch.deletions([], self.club.day + timedelta(days=1)), {self.club.key})
+        watch.forgetting(event)
+        self.assertEqual(watch.deletions([], self.first), set())
+
+    def test_calendar_ignores_existing_exercise_and_matches_race(self):
+        calendar = GoogleCalendar(Mock(), "primary", self.tz)
+        events = [
+            calendar_body(self.swim, self.tz) | {"extendedProperties": {}, "summary": "Swim"},
+            calendar_body(self.club, self.tz) | {"extendedProperties": {}, "summary": "Dentist"},
+            {"summary": "2XU Triathlon Series 2027 - Race 2 St Kilda",
+             "start": {"date": "2027-01-10"}, "end": {"date": "2027-01-11"}},
+        ]
+        calendar.client.get.return_value.json.return_value = {"items": events}
+        busy, existing_races = calendar.availability(self.first, self.last, self.config)
+        self.assertEqual(busy, [booking_window(self.club)])
+        self.assertEqual(existing_races, {"race-B"})
+
+    def test_calendar_recovers_after_insert_conflict(self):
+        calendar = GoogleCalendar(Mock(), "primary", self.tz)
+        body = calendar_body(self.club, self.tz)
+        calendar.client.post.return_value.status_code = 409
+        calendar.client.get.return_value.status_code = 200
+        calendar.client.get.return_value.json.return_value = body
+        calendar.insert(self.club.key, body)
+        calendar.client.post.assert_called_once()
+        calendar.client.patch.assert_not_called()
+
+    def test_garmin_retry_uses_workout_and_schedule_committed_before_timeout(self):
+        client = Mock()
+        connector = GarminWorkouts(client)
+        body = garmin_body(self.swim, self.config["pool_length_m"])
+        steps = body["workoutSegments"][0]["workoutSteps"]
+        self.assertEqual(body["poolLengthUnit"], {"unitKey": "meter"})
+        self.assertEqual(steps[0]["preferredEndConditionUnit"], {"unitKey": "meter"})
+
+        item = {"workoutId": 1, "id": 123, "date": self.swim.day.isoformat(), "itemType": "workout"}
+        client.get_workouts.side_effect = [[], [body | {"workoutId": 1}], []]
+        client.get_scheduled_workouts.side_effect = [
+            {"calendarItems": []}, {"calendarItems": [item]},
+        ]
+        client.upload_workout.return_value = {"workoutId": 1}
+        client.schedule_workout.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            connector.reconcile([self.swim], self.first, self.swim.day, 25)
+        connector.reconcile([self.swim], self.first, self.swim.day, 25)
+        client.upload_workout.assert_called_once()
+        client.schedule_workout.assert_called_once()
+        client.update_workout.assert_not_called()
+        client.unschedule_workout.assert_not_called()
+
+    def test_garmin_months_can_overlap(self):
+        client = Mock()
+        connector = GarminWorkouts(client)
+        item = {"workoutId": 1, "id": 123, "date": "2027-01-02", "itemType": "workout"}
+        client.get_scheduled_workouts.return_value = {"calendarItems": [item]}
+        scheduled = connector.scheduled(date(2026, 12, 30), date(2027, 1, 4), {"1"})
+        self.assertEqual(scheduled, {"1": [(date(2027, 1, 2), 123)]})
+        self.assertEqual(client.get_scheduled_workouts.call_count, 2)

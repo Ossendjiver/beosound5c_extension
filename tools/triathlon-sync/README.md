@@ -1,0 +1,59 @@
+# BS5C triathlon sync
+
+This user-level systemd job runs on the BS5C once an hour. It reads 42 days of completed Garmin activities, adjusts future workouts, checks Google Calendar for time conflicts and reconciles planned Garmin workouts and Calendar events. Garmin workout edits apply to structured workouts delivered via Garmin Connect. Completed activity records are used for planning.
+
+| Race | Date | Location |
+| --- | --- | --- |
+| B — 2XU Race 2, Olympic | Sunday 10 January 2027 | St Kilda |
+| A — 2XU Race 3, Olympic | Sunday 7 February 2027 | Sandringham |
+| Half Ironman target | Sunday 21 March 2027 | |
+
+The 12-week block runs from 7 December 2026 through 28 February 2027. A three-week 70.3 lead-in continues to the March target date. Both 2XU race dates are confirmed. [AusTriathlon Race 2](https://www.triathlon.org.au/events/2xu-triathlon-series-race-2-5/) · [AusTriathlon Race 3](https://www.triathlon.org.au/events/2xu-triathlon-series-race-3-4/)
+
+The default template uses Friday pool swim at 6:30 am and Saturday run club at 8:30 am Melbourne time. Friday has two morning alternatives. Weekdays and Sunday have fallback times. Existing exercise events are ignored for availability using the configurable `exercise_title_pattern`. A matching existing 2XU race already on the calendar satisfies the race entry. The job manages its own training entries, so an exercise appointment already on the calendar can overlap the corresponding managed workout.
+
+The reference plans inform progressive endurance, controlled race-effort intervals, swim sighting practice, bike-to-run bricks and tapered race weeks. The first weekend ride targets 65 minutes. The lead-in includes a 120-minute long ride and a 2,000 m pool session before tapering. These are baseline targets. Sustained increases in logged training can raise the load, while recent gaps and unusually long sessions can reduce it. Optionally add a `setback_until` object to the local config with a sport key such as `running` and an ISO date. That discipline pauses through that date and returns with an easy week.
+
+The job credits a comparable Garmin activity toward the same week's plan even if it was completed on a different day. It can move one missed session into an open day in the same training phase. If Sunday is blocked, it tries Thursday for the long ride and paired transition run. A moved session still needs a free Calendar slot, and the job skips make-up work that would crowd the week or fall within two days of a race. The pool length and preferred times are configurable. Future workouts are recalculated from tomorrow onward. Race milestones are in Google Calendar, and the Garmin output is structured swim, bike and run sessions.
+
+Move or resize a managed workout in Google Calendar to hold its new start time. A move alone leaves adaptive duration in effect. A resize holds the new duration and scales the timed run and bike steps. Pool workouts keep their prescribed distance sets. Deleting a managed workout from Calendar skips that workout and removes its future Garmin schedule. This tracking starts once the revised connector has published a workout. Garmin Connect schedules a date, while the time of day is shown in Google Calendar. Other busy Calendar entries still affect automatic placement.
+
+Workout names start with the block length, week number, sport and slot number for that sport. For example, `12.01.Bike.01` is the first bike slot in week one of the 12-week block. The three-week March lead-in uses `03`. The name prefix follows the original slot when it moves.
+
+The title shows active workout minutes. Calendar reserves 25 minutes on either side of pool swims for travel and changing. Runs and rides reserve 10 minutes on either side for up to 45 active minutes, 15 for up to 75, and 20 for longer workouts. A bike-to-run brick has preparation before the ride, one five-minute transition, and recovery after the run. The full booking is checked for availability, and its description shows the active time. Preferred swim and club times refer to the active start.
+
+Training references are Dermott Hayes’s 12-week *Conquer Your First 70.3!* (April 2020) and eight-week *Middle Prep in 8 Weeks!* (July 2017).
+
+## Install on the BS5C
+
+Copy this directory to the Pi or use the repository checkout there. Run these commands as the regular device user. The installer uses Python 3.12 or later in an isolated virtual environment. On Raspberry Pi OS Bookworm, use `uv` on PATH to provision Python 3.12 if the system only has Python 3.11. The installer preserves an existing local config.
+
+```sh
+cd ~/beosound5c/tools/triathlon-sync
+bash install.sh
+app="$HOME/.local/share/bs5c-triathlon"
+"$app/venv/bin/python" "$app/sync.py" auth-garmin
+```
+
+Garmin sign-in prompts for your credentials and MFA on the device. The background job uses the local session file to refresh access. This connector uses the unofficial Python Garmin Connect client for personal account access. [Garmin client and methods](https://github.com/cyberjunky/python-garminconnect) · [Garmin official Training API](https://developer.garmin.com/gc-developer-program/enterprise/training-api/)
+
+Enable the Google Calendar API in the same Google Cloud project that issues the Desktop app OAuth client. Google’s Personal mode supports a single account and avoids the seven-day refresh token expiry of External apps in Testing. Copy the OAuth client JSON to a private path on the BS5C. From your own computer, open the SSH session with loopback forwarding and use the printed URL in your browser. [Google Personal mode setup](https://support.google.com/cloud/answer/15544987) · [Google desktop OAuth](https://developers.google.com/identity/protocols/oauth2/native-app)
+
+```sh
+ssh -L 18765:127.0.0.1:18765 YOUR_BS5C_USER@beosound5c
+app="$HOME/.local/share/bs5c-triathlon"
+"$app/venv/bin/python" "$app/sync.py" auth-google "$HOME/.config/bs5c-triathlon/google-client.json"
+"$app/venv/bin/python" "$app/sync.py" sync
+```
+
+`sync` reads live activity and calendar data and prints a preview. When the preview is right, apply it and enable the timer. User lingering lets it run without an SSH session. The timer skips the job while either account session file is missing.
+
+```sh
+"$app/venv/bin/python" "$app/sync.py" sync --apply
+sudo loginctl enable-linger "$USER"
+systemctl --user enable --now bs5c-triathlon.timer
+systemctl --user list-timers bs5c-triathlon.timer
+journalctl --user-unit=bs5c-triathlon.service -n 30
+```
+
+Account sessions live in `~/.local/state/bs5c-triathlon/`. Configuration lives in `~/.config/bs5c-triathlon/config.json`. To pause automatic updates, run `systemctl --user disable --now bs5c-triathlon.timer`. For an offline preview, run `python sync.py preview --as-of 2026-12-07` in this source directory.

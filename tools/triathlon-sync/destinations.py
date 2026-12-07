@@ -1,0 +1,429 @@
+from dataclasses import replace
+from datetime import date, datetime, time, timedelta, timezone
+from hashlib import sha256
+from json import dumps
+import re
+from urllib.parse import quote
+
+from plan import DAY, booking_window, workout_buffers, workout_title
+
+
+OWNER = "bs5c-triathlon"
+SCOPE = ["https://www.googleapis.com/auth/calendar.events"]
+PREFIX = re.compile(r"^\d{2}\.\d{2}\.(?:Swim|Bike|Run)\.\d{2}\b")
+
+
+def digest(value):
+    return sha256(dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def google_time(value, tz):
+    if value.get("dateTime"):
+        timestamp = datetime.fromisoformat(value["dateTime"])
+        return timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=tz)
+    return datetime.combine(date.fromisoformat(value["date"]), time.min, tz)
+
+
+def calendar_body(session, tz):
+    if session.start:
+        begin, finish = booking_window(session)
+        before, after = workout_buffers(session)
+        start = {"dateTime": begin.isoformat(), "timeZone": tz.key}
+        end = {"dateTime": finish.isoformat(), "timeZone": tz.key}
+        active_end = session.start + timedelta(minutes=session.minutes)
+        purpose = ("travel and changing" if session.sport == "swimming" else
+                   "stretching and prep/recovery")
+        steps = "\n".join(f"{step_length(unit, amount)} — {note}"
+                          for _, unit, amount, note in session.steps)
+        timing = (f"Active workout {session.start:%H:%M}–{active_end:%H:%M}. "
+                  f"Booked {before} min before and {after} min after for {purpose}.")
+        description = f"{timing}\n\n{session.notes}\n\n{steps}"
+        summary = f"{session.prefix} · {workout_title(session)}"
+    else:
+        start = {"date": session.day.isoformat()}
+        end = {"date": (session.day + DAY).isoformat()}
+        description = session.notes
+        summary = session.title
+    properties = {"managedBy": OWNER, "slot": session.key}
+    if session.start:
+        properties.update({
+            "writtenStart": begin.astimezone(timezone.utc).isoformat(),
+            "writtenMinutes": str(session.minutes + before + after),
+            "writtenBefore": str(before),
+            "writtenAfter": str(after),
+            "fixedStart": str(int(session.fixed)),
+            "fixedDuration": str(int(session.duration_locked)),
+        })
+    return {
+        "summary": summary, "start": start, "end": end, "description": description,
+        "location": session.location, "transparency": "opaque",
+        "extendedProperties": {"private": properties},
+    }
+
+
+def step_length(unit, amount):
+    if unit == "distance":
+        return f"{amount} m"
+    return f"{amount // 60} min" if amount % 60 == 0 else f"{amount} sec"
+
+
+def is_owned(event):
+    return private(event).get("managedBy") == OWNER
+
+
+def private(event):
+    return event.get("extendedProperties", {}).get("private", {})
+
+
+def same_event(old, body, tz):
+    fields = ("summary", "description", "location")
+    return (all((old.get(field) or "") == body[field] for field in fields)
+            and all(private(old).get(key) == value for key, value in private(body).items())
+            and old.get("transparency", "opaque") == body["transparency"]
+            and all(("date" in old[field]) == ("date" in body[field])
+                    and google_time(old[field], tz) == google_time(body[field], tz)
+                    for field in ("start", "end")))
+
+
+def manual_timing(event, tz):
+    props = private(event)
+    if "writtenStart" not in props or "dateTime" not in event.get("start", {}):
+        return None
+    start = google_time(event["start"], tz).astimezone(tz)
+    finish = google_time(event["end"], tz).astimezone(tz)
+    minutes = max(1, round((finish - start).total_seconds() / 60))
+    moved = props.get("fixedStart") == "1" or start.astimezone(timezone.utc).isoformat() != props["writtenStart"]
+    resized = props.get("fixedDuration") == "1" or str(minutes) != props.get("writtenMinutes")
+    buffers = ((int(props["writtenBefore"]), int(props["writtenAfter"]))
+               if "writtenBefore" in props and "writtenAfter" in props else None)
+    return (start, minutes, moved, resized, buffers) if moved or resized else None
+
+
+def fit_duration(session, minutes):
+    if session.sport == "swimming" or minutes == session.minutes:
+        return session.steps
+    total = 0
+    written = 0
+    steps = []
+    for kind, unit, amount, note in session.steps:
+        total += amount
+        boundary = round(total * minutes / session.minutes)
+        if boundary > written:
+            steps.append((kind, unit, boundary - written, note))
+        written = boundary
+    return tuple(steps)
+
+
+def apply_calendar_timing(planned, events, suppressed, now, restore_slot):
+    slots = {s.key: s for s in planned if s.key not in suppressed}
+    for key in suppressed:
+        slots.pop(f"{key}-reflow", None)
+    edited = set(suppressed)
+    for event in events:
+        key = private(event)["slot"]
+        timing = manual_timing(event, now.tzinfo)
+        if not timing or key in suppressed:
+            continue
+        begin, minutes, moved, resized, buffers = timing
+        if not moved and begin.date() < now.date():
+            continue
+        moved = moved or resized
+        edited.add(key)
+        if not key.endswith("-reflow"):
+            slots.pop(f"{key}-reflow", None)
+        session = slots.pop(key, None)
+        session = session or restore_slot(key)
+        if session is None:
+            continue
+        before, after = buffers if buffers is not None else workout_buffers(session)
+        if resized and buffers is not None and minutes <= before + after:
+            # Keep a very short resized booking intact, with at least one
+            # active minute and as much of its original padding as will fit.
+            before = min(before, (minutes - 1) // 2)
+            after = min(after, minutes - 1 - before)
+        duration = (minutes - before - after if buffers is not None else minutes) if resized else session.minutes
+        start = begin + timedelta(minutes=before) if buffers is not None else begin
+        if start <= now:
+            continue
+        slots[key] = replace(session, day=start.date() if moved else session.day,
+                             start=start if moved else None, minutes=duration,
+                             steps=fit_duration(session, duration), fixed=moved,
+                             duration_locked=resized, after="" if moved else session.after,
+                             buffers=(before, after))
+    return sorted(slots.values(), key=lambda s: s.day), edited
+
+
+class CalendarWatch:
+    """Remember published IDs so an out-of-band deletion is distinguishable."""
+
+    def __init__(self, records, persist):
+        self.records = records
+        self.persist = persist
+
+    def published(self, key, identifier, day):
+        updated = {"id": identifier, "day": day.isoformat()}
+        if self.records.get(key) != updated:
+            self.records[key] = updated
+            self.persist(self.records)
+
+    def forgetting(self, event):
+        key = private(event)["slot"]
+        if self.records.get(key, {}).get("id") == event["id"]:
+            del self.records[key]
+            self.persist(self.records)
+
+    def deletions(self, events, today, commit=False):
+        present = {e["id"] for e in events}
+        suppressed = {key for key, record in self.records.items()
+                      if record["id"] not in present and
+                      (record.get("cancelled") or date.fromisoformat(record["day"]) >= today)}
+        if commit:
+            changed = False
+            for key in suppressed:
+                if not self.records[key].get("cancelled"):
+                    self.records[key]["cancelled"] = True
+                    changed = True
+            if changed:
+                self.persist(self.records)
+        return suppressed
+
+
+class GoogleCalendar:
+    def __init__(self, client, calendar_id, tz):
+        self.client = client
+        self.url = f"https://www.googleapis.com/calendar/v3/calendars/{quote(calendar_id, safe='')}/events"
+        self.tz = tz
+
+    def list_events(self, **params):
+        while True:
+            response = self.client.get(self.url, params=params, timeout=30)
+            response.raise_for_status()
+            data = response.json()
+            yield from data["items"]
+            if not data.get("nextPageToken"):
+                return
+            params["pageToken"] = data["nextPageToken"]
+
+    def availability(self, first, last, config):
+        events = [
+            event for event in self.list_events(
+                timeMin=datetime.combine(first, time.min, self.tz).isoformat(),
+                timeMax=datetime.combine(last + DAY, time.min, self.tz).isoformat(),
+                singleEvents="true", maxResults=2500,
+            ) if not is_owned(event) and event.get("status") != "cancelled"
+            and not any(a.get("self") and a.get("responseStatus") == "declined"
+                        for a in event.get("attendees", []))
+        ]
+        exercise = re.compile(config["exercise_title_pattern"])
+        busy, existing_races = [], set()
+        matches = {
+            (key, date.fromisoformat(race["date"])): re.compile(race["calendar_match"], re.I)
+            for key, race in config["races"].items()
+        }
+        for event in events:
+            start = google_time(event["start"], self.tz)
+            summary = event.get("summary", "")
+            for (key, day), pattern in matches.items():
+                if start.astimezone(self.tz).date() == day and pattern.search(summary):
+                    existing_races.add(f"race-{key}")
+            if event.get("transparency") != "transparent" and not exercise.search(summary):
+                busy.append((start, google_time(event["end"], self.tz)))
+        return busy, existing_races
+
+    def managed(self):
+        return [event for event in self.list_events(privateExtendedProperty=f"managedBy={OWNER}",
+                                                    maxResults=2500)
+                if is_owned(event) and event.get("status") != "cancelled"]
+
+    def reconcile(self, sessions, first, events=None, watch=None, edited=frozenset()):
+        owned = {}
+        desired = {s.key for s in sessions}
+        for event in self.managed() if events is None else events:
+            slot = private(event)["slot"]
+            day = google_time(event["start"], self.tz).astimezone(self.tz).date()
+            if day >= first or (slot in edited and slot in desired):
+                owned.setdefault(slot, []).append(event)
+
+        for session in sessions:
+            body = calendar_body(session, self.tz)
+            matches = sorted(owned.pop(session.key, []), key=lambda event: event["id"])
+            if not matches:
+                identifier = self.insert(session.key, body)
+            else:
+                existing, *duplicates = matches
+                identifier = existing["id"]
+                if not same_event(existing, body, self.tz):
+                    self.patch(existing, body)
+                self.delete(duplicates, watch)
+            if watch and session.sport != "race":
+                watch.published(session.key, identifier, session.day)
+        self.delete((event for items in owned.values() for event in items), watch)
+
+    def patch(self, event, body):
+        headers = {"If-Match": event["etag"]} if event.get("etag") else {}
+        self.client.patch(f"{self.url}/{event['id']}", json=body, headers=headers,
+                          params={"sendUpdates": "none"}, timeout=30).raise_for_status()
+
+    def insert(self, key, body):
+        # Reuse the ID after a lost response. Advance the suffix for a deleted ID.
+        for attempt in range(100):
+            identifier = digest([OWNER, key, attempt])
+            response = self.client.post(self.url, json=body | {"id": identifier},
+                                        params={"sendUpdates": "none"}, timeout=30)
+            if response.status_code != 409:
+                response.raise_for_status()
+                return identifier
+            existing = self.client.get(f"{self.url}/{identifier}", timeout=30)
+            if existing.status_code in (404, 410):
+                continue
+            existing.raise_for_status()
+            event = existing.json()
+            if event.get("status") == "cancelled":
+                continue
+            if not is_owned(event) or event["extendedProperties"]["private"]["slot"] != key:
+                raise ValueError("Calendar event ID belongs to an unrelated event")
+            if not same_event(event, body, self.tz):
+                self.patch(event | {"id": identifier}, body)
+            return identifier
+        raise ValueError("Could not allocate a Calendar event ID")
+
+    def delete(self, events, watch=None):
+        for event in events:
+            if watch:
+                watch.forgetting(event)
+            response = self.client.delete(f"{self.url}/{event['id']}",
+                                          headers={"If-Match": event["etag"]} if event.get("etag") else {},
+                                          params={"sendUpdates": "none"}, timeout=30)
+            if response.status_code not in (404, 410):
+                response.raise_for_status()
+
+
+def garmin_body(session, pool_length):
+    from garminconnect import workout
+
+    models = {"cycling": workout.CyclingWorkout, "running": workout.RunningWorkout,
+              "swimming": workout.SwimmingWorkout}
+    builders = {"warmup": workout.create_warmup_step, "interval": workout.create_interval_step,
+                "recovery": workout.create_recovery_step, "cooldown": workout.create_cooldown_step}
+    # Garmin uses a time rest at the wall between pool intervals.
+    steps = []
+    for number, (kind, unit, amount, note) in enumerate(session.steps, 1):
+        builder = builders[kind]
+        step = builder(amount, number)
+        if unit == "distance":
+            step.endCondition = workout.create_distance_interval_step(amount, number).endCondition
+        if session.sport == "swimming":
+            if kind == "recovery":
+                step.stepType = {"stepTypeId": workout.StepType.REST, "stepTypeKey": "rest",
+                                 "displayOrder": 5}
+            else:
+                step.strokeType = {"strokeTypeId": 6, "strokeTypeKey": "free", "displayOrder": 6}
+                step.preferredEndConditionUnit = {"unitKey": "meter"}
+                if kind == "interval":
+                    step.stepType = {"stepTypeId": workout.StepType.MAIN, "stepTypeKey": "main",
+                                     "displayOrder": 8}
+        step.description = note
+        steps.append(step)
+    prefix = f"{OWNER}/{session.key}"
+    workout_name = f"{session.prefix} {workout_title(session)}"
+    instance = models[session.sport](workoutName=workout_name, description=session.notes,
+                                    estimatedDurationInSecs=session.minutes * 60, workoutSegments=[])
+    instance.workoutSegments = [
+        workout.WorkoutSegment(segmentOrder=1, sportType=instance.sportType, workoutSteps=steps)
+    ]
+    body = instance.to_dict()
+    if session.sport == "swimming":
+        body["poolLength"] = pool_length
+        body["poolLengthUnit"] = {"unitKey": "meter"}
+        body["estimatedDistanceInMeters"] = sum(amount for _, unit, amount, _ in session.steps
+                                                if unit == "distance")
+    body["description"] = f"{prefix}/{digest(body)[:16]}\n{session.notes}"
+    return body
+
+
+def garmin_slot(description):
+    parts = (description or "").split("\n", 1)[0].split("/")
+    return parts[1] if len(parts) == 3 and parts[0] == OWNER else None
+
+
+class GarminWorkouts:
+    def __init__(self, client):
+        self.client = client
+
+    def library(self):
+        owned = {}
+        seen = set()
+        start = 0
+        while True:
+            page = self.client.get_workouts(start, 100, my_workouts_only=True)
+            if not isinstance(page, list):
+                raise ValueError("Unexpected Garmin workout list")
+            if not page:
+                return owned
+            for item in page:
+                identifier = str(item["workoutId"])
+                if identifier in seen:
+                    continue
+                seen.add(identifier)
+                name = item.get("workoutName") or ""
+                if not item.get("description") and (name.startswith("BS5C ") or PREFIX.match(name)):
+                    item = self.client.get_workout_by_id(identifier)
+                slot = garmin_slot(item.get("description"))
+                if slot:
+                    owned.setdefault(slot, {})[identifier] = item
+            start += len(page)
+            if start > 10000:
+                raise ValueError("Garmin workout pagination exceeded 10000 records")
+
+    def scheduled(self, first, last, ids):
+        month = first.replace(day=1)
+        items = {}
+        seen_schedules = set()
+        while month <= last:
+            payload = self.client.get_scheduled_workouts(month.year, month.month)
+            if not isinstance(payload.get("calendarItems"), list):
+                raise ValueError("Unexpected Garmin calendar response")
+            for item in payload["calendarItems"]:
+                identifier = str(item.get("workoutId"))
+                if item.get("itemType") != "workout" or identifier not in ids:
+                    continue
+                day = date.fromisoformat(item["date"])
+                schedule_id = item["id"]
+                if day >= first and str(schedule_id) not in seen_schedules:
+                    seen_schedules.add(str(schedule_id))
+                    items.setdefault(identifier, []).append((day, schedule_id))
+            month = (month + timedelta(days=32)).replace(day=1)
+        return items
+
+    def reconcile(self, sessions, first, last, pool_length, edited=frozenset()):
+        variants = self.library()
+        ids = {identifier for by_id in variants.values() for identifier in by_id}
+        edited_ids = {identifier for key in edited for identifier in variants.get(key, {})}
+        scheduled = self.scheduled(first - DAY if edited_ids else first, last, ids)
+        scheduled = {identifier: [(day, entry) for day, entry in entries
+                                  if day >= first or identifier in edited_ids]
+                     for identifier, entries in scheduled.items()}
+        keep = set()
+        for session in sessions:
+            if session.sport == "race":
+                continue
+            body = garmin_body(session, pool_length)
+            existing = variants.get(session.key, {})
+            identifier = next(iter(existing), None)
+            if identifier is None:
+                created = self.client.upload_workout(body)
+                identifier = str(created["workoutId"])
+            elif existing[identifier].get("description") != body["description"]:
+                self.client.update_workout(identifier, body)
+            same_day = [entry for entry in scheduled.get(identifier, []) if entry[0] == session.day]
+            if same_day:
+                keep.add(same_day[0][1])
+                continue
+            # Remove stale occurrences first so a move cannot leave two copies.
+            for _, schedule_id in scheduled.pop(identifier, []):
+                self.client.unschedule_workout(schedule_id)
+            self.client.schedule_workout(identifier, session.day.isoformat())
+        for entries in scheduled.values():
+            for _, schedule_id in entries:
+                if schedule_id not in keep:
+                    self.client.unschedule_workout(schedule_id)

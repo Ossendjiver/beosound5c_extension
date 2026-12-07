@@ -1,0 +1,238 @@
+import argparse
+from contextlib import contextmanager
+from dataclasses import replace
+from datetime import date, datetime, time
+from getpass import getpass
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from zoneinfo import ZoneInfo
+
+from destinations import CalendarWatch, GarminWorkouts, GoogleCalendar, SCOPE, apply_calendar_timing, digest
+from plan import Activity, DAY, SPORTS, build_plan, from_garmin, place_sessions, plan_end
+
+
+HERE = Path(__file__).resolve().parent
+STATE = Path.home() / ".local" / "state" / "bs5c-triathlon"
+CONFIG = Path.home() / ".config" / "bs5c-triathlon" / "config.json"
+
+
+def load_config(path):
+    config = json.loads(path.read_text(encoding="utf-8-sig"))
+    start = date.fromisoformat(config["start"])
+    race_a = date.fromisoformat(config["races"]["A"]["date"])
+    race_b = date.fromisoformat(config["races"]["B"]["date"])
+    if not start < race_b < race_a:
+        raise ValueError("Dates must be ordered plan start, Race B, Race A")
+    if "H" in config["races"] and date.fromisoformat(config["races"]["H"]["date"]) <= race_a:
+        raise ValueError("The half-distance race must follow Race A")
+    if not 0 <= config["recovery_days"] <= 30:
+        raise ValueError("Recovery days must be between 0 and 30")
+    if not 15 <= config["pool_length_m"] <= 100:
+        raise ValueError("Pool length must be between 15 and 100 metres")
+    morning = config["morning_sessions"]
+    for key, times in {"weekday_times": config["weekday_times"], "weekend_times":
+                       config["weekend_times"], **morning}.items():
+        if not times:
+            raise ValueError(f"{key} needs at least one time")
+        for value in times:
+            if time.fromisoformat(value).tzinfo:
+                raise ValueError(f"{key} uses local times without offsets")
+            if key in morning and time.fromisoformat(value) >= time(12):
+                raise ValueError(f"{key} must use morning times")
+    re.compile(config["exercise_title_pattern"])
+    for sport, day in config.get("setback_until", {}).items():
+        if sport not in SPORTS:
+            raise ValueError(f"Unsupported setback sport: {sport}")
+        date.fromisoformat(day)
+    return config
+
+
+@contextmanager
+def exclusive_state(state):
+    state.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with (state / "sync.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def authorize_garmin(state):
+    from garminconnect import Garmin
+
+    token_dir = state / "garmin"
+    token_dir.mkdir(mode=0o700, exist_ok=True)
+    garmin = Garmin(input("Garmin Connect email: ").strip(), getpass("Garmin password: "),
+                    prompt_mfa=lambda: getpass("Garmin MFA code: ").strip())
+    garmin.login()
+    garmin.client.dump(str(token_dir))
+    print("Garmin session saved.")
+
+
+def save_state(path, content):
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(content, encoding="utf-8")
+    temporary.replace(path)
+
+
+def authorize_google(state, client_secret, port):
+    from google_auth_oauthlib.flow import InstalledAppFlow
+
+    flow = InstalledAppFlow.from_client_secrets_file(str(client_secret), SCOPE,
+                                                     autogenerate_code_verifier=True)
+    credentials = flow.run_local_server(host="127.0.0.1", port=port, open_browser=False,
+                                        prompt="consent", timeout_seconds=300)
+    if not credentials.refresh_token:
+        raise RuntimeError("Google did not return an offline refresh token")
+    save_state(state / "google-token.json", credentials.to_json())
+    print("Google Calendar offline access saved.")
+
+
+def connect_garmin(state):
+    from garminconnect import Garmin
+
+    token_dir = state / "garmin"
+    if not (token_dir / "garmin_tokens.json").is_file():
+        raise RuntimeError("Run auth-garmin in the installed user account")
+    client = Garmin()
+    client.login(str(token_dir))
+    return client, token_dir
+
+
+def connect_calendar(state, config, tz):
+    from google.auth.transport.requests import AuthorizedSession
+    from google.oauth2.credentials import Credentials
+
+    path = state / "google-token.json"
+    if not path.is_file():
+        raise RuntimeError("Run auth-google in the installed user account")
+    credentials = Credentials.from_authorized_user_file(str(path), SCOPE)
+    return GoogleCalendar(AuthorizedSession(credentials), config["google_calendar_id"], tz), credentials
+
+
+def show_plan(sessions):
+    for session in sessions:
+        when = session.start.strftime("%Y-%m-%d %H:%M") if session.start else session.day.isoformat()
+        length = f" ({session.minutes} min)" if session.minutes else ""
+        title = f"{session.prefix} {session.title}" if session.prefix else session.title
+        print(f"{when}  {title}{length}")
+
+
+def run_sync(config, state, apply):
+    tz = ZoneInfo(config["timezone"])
+    now = datetime.now(tz)
+    today = now.date()
+    first = today + DAY
+    last = plan_end(config)
+    horizon_file = state / "garmin-horizon"
+    moves_file = state / "weekly-moves.json"
+    watch_file = state / f"calendar-watch-{digest(config['google_calendar_id'])[:16]}.json"
+    records = json.loads(watch_file.read_text(encoding="utf-8")) if watch_file.exists() else {}
+    watch = CalendarWatch(records, lambda records: save_state(watch_file, json.dumps(records)))
+    saved_moves = json.loads(moves_file.read_text(encoding="utf-8")) if moves_file.exists() else {}
+    moves = {key: date.fromisoformat(value) for key, value in saved_moves.items()}
+    previous_end = date.fromisoformat(horizon_file.read_text().strip()) if horizon_file.exists() else last
+    scan_end = max(last, previous_end)
+    garmin, token_dir = connect_garmin(state)
+    calendar, google_credentials = connect_calendar(state, config, tz)
+    try:
+        history_start = today - 42 * DAY
+        rows = garmin.get_activities_by_date(history_start.isoformat(), today.isoformat())
+        history = from_garmin(rows, history_start, today)
+        planned = [s for s in build_plan(config, today, history, moves) if s.day >= first]
+        events = calendar.managed()
+        suppressed = watch.deletions(events, today, commit=apply)
+
+        def restore_slot(key):
+            origin = key.removesuffix("-reflow")
+            day = date.fromisoformat(origin[:10])
+            return next((replace(s, key=key) for s in build_plan(config, day, [])
+                         if s.key == origin), None)
+
+        planned, edited = apply_calendar_timing(planned, events, suppressed, now, restore_slot)
+        desired_end = max([last, *(s.day for s in planned)])
+        scan_end = max(scan_end, desired_end)
+        busy, existing_races = (calendar.availability(today, desired_end, config)
+                                if today <= desired_end else ([], set()))
+        sessions = place_sessions(planned, config, now, busy)
+        print(f"{len(rows)} Garmin activities read. {len(sessions)} future sessions and races. "
+              f"{len(planned) - len(sessions)} sessions skipped due to calendar conflicts.")
+        if not apply:
+            show_plan(sessions)
+            return
+        # Apply Garmin first. A retry reads both services again and repairs an interrupted sync.
+        if (today if edited else first) <= scan_end:
+            # Record the expanded horizon before publishing, so retries can still find
+            # stale schedules if a write fails and the race date is then moved earlier.
+            save_state(horizon_file, scan_end.isoformat())
+            GarminWorkouts(garmin).reconcile(sessions, first, scan_end, config["pool_length_m"], edited)
+            save_state(horizon_file, desired_end.isoformat())
+        calendar.reconcile([s for s in sessions if s.key not in existing_races], first, events, watch, edited)
+        moves = {key: day for key, day in moves.items() if today - 7 * DAY <= day <= today}
+        moves.update({s.key.removesuffix("-reflow"): s.day for s in sessions if s.sport != "race"
+                      and s.day != date.fromisoformat(s.key[:10])})
+        save_state(moves_file, json.dumps({key: day.isoformat() for key, day in moves.items()}))
+        print("Garmin workouts and Google Calendar reconciled.")
+    finally:
+        garmin.client.dump(str(token_dir))
+        # Retain refresh-token rotation and the cached access token across runs.
+        save_state(state / "google-token.json", google_credentials.to_json())
+        calendar.client.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Synchronise the BS5C triathlon training plan.")
+    parser.add_argument("--config", type=Path, default=CONFIG)
+    parser.add_argument("--state", type=Path, default=STATE)
+    commands = parser.add_subparsers(dest="command", required=True)
+    preview = commands.add_parser("preview", help="Render an offline plan")
+    preview.add_argument("--as-of", type=date.fromisoformat)
+    preview.add_argument("--history", type=Path, help="Optional JSON list of day, sport and minutes")
+    sync = commands.add_parser("sync", help="Read both accounts and preview or apply future changes")
+    sync.add_argument("--apply", action="store_true")
+    commands.add_parser("auth-garmin")
+    google = commands.add_parser("auth-google")
+    google.add_argument("client_secret", type=Path)
+    google.add_argument("--port", type=int, default=18765)
+    args = parser.parse_args()
+
+    os.umask(0o077)
+    if args.command == "preview":
+        config = load_config(args.config if args.config != CONFIG or CONFIG.exists()
+                             else HERE / "config.example.json")
+        tz = ZoneInfo(config["timezone"])
+        now = (datetime.combine(args.as_of, time.min, tz) if args.as_of else datetime.now(tz))
+        rows = json.loads(args.history.read_text(encoding="utf-8")) if args.history else []
+        history = [Activity(date.fromisoformat(row["day"]), row["sport"], row["minutes"],
+                            row.get("distance", 0))
+                   for row in rows]
+        show_plan(place_sessions(build_plan(config, now.date(), history), config, now, []))
+        return
+
+    with exclusive_state(args.state):
+        if args.command == "auth-garmin":
+            authorize_garmin(args.state)
+        elif args.command == "auth-google":
+            authorize_google(args.state, args.client_secret, args.port)
+        else:
+            run_sync(load_config(args.config), args.state, args.apply)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        status = getattr(getattr(error, "response", None), "status_code", None)
+        detail = f" (HTTP {status})" if status else ""
+        if isinstance(error, (RuntimeError, ValueError, FileNotFoundError)):
+            detail = f": {error}"
+        print(f"Triathlon sync failed ({type(error).__name__}){detail}", file=sys.stderr)
+        sys.exit(1)

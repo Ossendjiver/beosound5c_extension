@@ -1,0 +1,11 @@
+[Unit]
+Description=Reconcile triathlon workouts in Garmin and Google Calendar
+ConditionPathExists=%h/.local/state/bs5c-triathlon/garmin/garmin_tokens.json
+ConditionPathExists=%h/.local/state/bs5c-triathlon/google-token.json
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/share/bs5c-triathlon/venv/bin/python %h/.local/share/bs5c-triathlon/sync.py sync --apply
+TimeoutStartSec=15min
+UMask=0077
+NoNewPrivileges=true
