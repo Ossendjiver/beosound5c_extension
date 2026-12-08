@@ -14,6 +14,7 @@ from destinations import (CalendarWatch, GarminWorkouts, GoogleCalendar, SCOPE, 
                           calendar_legs, digest, google_time, private)
 from plan import Activity, DAY, SPORTS, build_plan, from_garmin, place_sessions, plan_end
 from race_estimates import EVIDENCE_DAYS, HISTORY_DAYS, refresh_estimates
+from strength_preview import strength_preview
 from training_status import training_history
 from training_speed import BASE, LIMITS, review_baselines, session_target
 from training_weather import daily_forecast
@@ -55,6 +56,14 @@ def load_config(path):
     for sport, target in config.get("training_speeds", {}).items():
         if sport not in BASE or not isinstance(target, (float, int)) or not LIMITS[sport][0] <= target <= LIMITS[sport][1]:
             raise ValueError(f"Invalid training speed for {sport}")
+    gym = config.get("strength_preview", {})
+    for key, default, minimum in (("duration_minutes", 45, 1), ("before_minutes", 0, 0), ("after_minutes", 0, 0)):
+        value = gym.get(key, default)
+        if type(value) is not int or value < minimum:
+            raise ValueError(f"Invalid strength preview {key}")
+    for key in ("weekday_times", "weekend_times"):
+        if any(time.fromisoformat(value).tzinfo for value in gym.get(key, [])):
+            raise ValueError(f"Strength preview {key} must use local times without offsets")
     return config
 
 
@@ -204,6 +213,17 @@ def run_sync(config, state, apply):
         sessions = place_sessions(planned, config, now, busy)
         print(f"{len(rows)} Garmin activities read. {len(sessions)} future sessions and races. "
               f"{len(planned) - len(sessions)} sessions skipped due to calendar conflicts.")
+        if config.get("strength_preview", {}).get("enabled"):
+            gym_path = state / "strength-preview.json"
+            gym = json.loads(gym_path.read_text()) if apply and gym_path.exists() else {}
+            if gym.get("reviewed_through") != speeds["through"]:
+                gym = strength_preview(config, now, speeds["through"], sessions, busy)
+                if apply:
+                    save_state(gym_path, json.dumps(gym))
+                print(f"Gym preview for {gym['week_start']}: {len(gym['visits'])}/{gym['target']} available visits.")
+                if not apply:
+                    for visit in gym["visits"]:
+                        print(f"  Gym booking window {visit['start']} to {visit['end']}")
         if not apply:
             show_plan(sessions)
             return
