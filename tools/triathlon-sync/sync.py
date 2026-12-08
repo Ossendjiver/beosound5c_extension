@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from destinations import (CalendarWatch, GarminWorkouts, GoogleCalendar, SCOPE, apply_calendar_timing,
                           calendar_legs, digest, google_time, private)
 from plan import Activity, DAY, SPORTS, build_plan, from_garmin, place_sessions, plan_end
+from race_estimates import EVIDENCE_DAYS, HISTORY_DAYS, refresh_estimates
 from training_status import training_history
 from training_speed import BASE, LIMITS, review_baselines, session_target
 from training_weather import daily_forecast
@@ -156,7 +157,11 @@ def run_sync(config, state, apply):
         history_start = today - 42 * DAY
         archive_path = state / "training-activities.json"
         archive = json.loads(archive_path.read_text()) if apply and archive_path.exists() else {}
+        estimates_path = state / "race-estimates.json"
+        estimates = json.loads(estimates_path.read_text()) if apply and estimates_path.exists() else {}
         if apply:
+            estimate_lookback = EVIDENCE_DAYS if estimates.get("backfilled") else EVIDENCE_DAYS + HISTORY_DAYS
+            history_start = min(history_start, today - estimate_lookback * DAY)
             if archive:
                 history_start = min(history_start, date.fromisoformat(archive["through"]) + DAY)
             else:
@@ -217,6 +222,14 @@ def run_sync(config, state, apply):
         previous = json.loads(training_slots.read_text()) if training_slots.exists() else []
         forecast = daily_forecast(config, now, state / "training-forecast.json", save_state)
         status, slots = training_history(config, now, history, legs, sessions, suppressed, previous, forecast)
+        try:
+            updated_estimates = refresh_estimates(garmin, today, rows, estimates)
+            if updated_estimates != estimates:
+                save_state(estimates_path, json.dumps(updated_estimates))
+            estimates = updated_estimates
+        except Exception as error:
+            print(f"Race estimates refresh failed ({type(error).__name__}); retaining cached estimates.")
+        status["race_estimates"] = estimates.get("points", [])
         save_state(training_slots, json.dumps(slots))
         save_state(state / "training-status.json", json.dumps(status))
         moves = {key: day for key, day in moves.items() if today - 7 * DAY <= day <= today}

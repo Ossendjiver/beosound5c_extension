@@ -112,6 +112,46 @@
 .training-item-details { white-space: pre-wrap; line-height: 1.55; font-size: 14px; padding-top: 12px; color: #bfd1de; }
 .training-item-facts { color: #e6f2fa; line-height: 1.7; font-size: 15px; }
 .training-item-weather { color: #f7c276; padding-top: 10px; font-size: 14px; line-height: 1.5; }
+.training-drill.training-wheel-clear {
+    /* The wheel covers the right-hand edge of the physical 1024×768 display. */
+    max-width: min(790px, calc(100% - clamp(46px, 11vw, 125px)));
+}
+.training-estimates {
+    --line: #253544;
+    --muted: #a1b5c6;
+    display: grid;
+    gap: clamp(5px, 1.3vh, 11px);
+    font-variant-numeric: tabular-nums;
+}
+.training-distance-tabs, .training-estimate-splits {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+}
+.training-distance-tabs button {
+    background: #0e1823;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    color: #a1b5c6;
+    font: inherit;
+    font-size: clamp(10px, 1.55vw, 15px);
+    padding: 6px 3px;
+    cursor: pointer;
+}
+.training-distance-tabs button[aria-pressed='true'] { background: #172b38; color: #59d9f4; border-color: #59d9f4; }
+.training-estimate-chart { padding: clamp(7px, 1.5vh, 12px); }
+.training-estimate-summary { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.training-estimate-summary strong { display: block; font-size: clamp(27px, 5vh, 44px); line-height: 1.13; }
+.training-estimate-summary div:last-child { text-align: right; color: #b3c6d5; font-size: clamp(9px, 1.55vw, 13px); }
+.training-estimate-summary small { display: block; margin-top: 3px; color: #a1b5c6; }
+.training-estimate-range { color: #59d9f4; font-size: clamp(10px, 1.7vw, 14px); margin: 3px 0; }
+.training-estimate-chart canvas { display: block; width: 100%; height: clamp(110px, 25vh, 220px); }
+.training-estimate-empty { padding: 20px 0; color: #a1b5c6; }
+.training-estimate-splits { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.training-estimate-splits .training-card { padding: clamp(5px, 1.1vw, 10px); }
+.training-estimate-splits strong { display: block; margin: 3px 0; font-size: clamp(12px, 2.1vw, 22px); }
+.training-estimate-splits small, .training-estimate-evidence, .training-estimate-limitations { color: #a1b5c6; font-size: clamp(9px, 1.45vw, 13px); }
+.training-estimate-limitations { color: #f7c276; }
 .nav-hint.training-nav > span:last-child { font-size: 0; }
 .nav-hint.training-nav > span:last-child::after { content: 'Weeks / Workouts'; font-size: 11px; }
 @media (max-width: 650px) {

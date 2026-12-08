@@ -24,6 +24,12 @@ The title shows active workout minutes. Calendar reserves 25 minutes on either s
 
 Each contiguous bike-to-run brick is one Google Calendar booking and one Garmin Connect multisport workout. Garmin keeps the ride and run targets in their own segments with the transition enabled. The Training display still tracks each leg separately. To invite a guest to managed calendar events, set `google_calendar_guest` in the private config on the BS5C.
 
+## Race estimates
+
+Open System → Training, press GO to open the week's workouts, then press GO on Training estimates. The wheel selects Sprint, Olympic, or Half Ironman. Each graph shows estimates through the selected week's end. The sync keeps up to 12 weeks of daily estimates in the BS5C's private state and seeds the graph from Garmin's daily Race Predictor and activities when those are available.
+
+The run uses Garmin's matching 5K, 10K, or half-marathon prediction. The model adds a bike-to-run adjustment and combines it with pace from comparable recorded swims and rides and fixed allowances for T1 and T2. It favours open-water swims when available and widens the planning range when the workouts used are short, sparse, variable, or old. The adjustments and ranges are planning assumptions. They do not account for a particular course, weather, race-day nutrition, or individual response to cycling. [Garmin Race Predictor](https://www.garmin.com/en-US/blog/fitness/free-race-day-features-on-your-garmin-running-smartwatch/) · [Open-water versus pool performance](https://doi.org/10.1111/sms.14702) · [Cycling effort and subsequent run performance](https://pubmed.ncbi.nlm.nih.gov/23347994/) · [Triathlon splits by distance](https://doi.org/10.3389/fphys.2021.654552)
+
 The revised build targets a peak around nine to nine and a half active hours in the week ending 7 March, with a 185-minute ride and a 35-minute transition run if recent work supports those durations. The two Olympic race weeks replace the normal hard sessions. Selected weeks separate Tuesday quality running and Thursday bike race-effort blocks. The Geelong taper reduces volume and retains brief race-effort efforts. Selected second swims are scheduled as supervised open-water sessions, with pool sets in the Calendar description and a Garmin Calendar note. Open-water bookings do not imply a group has been booked.
 
 Use the optional `non_blocking_all_day_titles` setting for exact names of calendar reminders that occupy an all-day slot but should not block training. Timed events with the same names remain busy.

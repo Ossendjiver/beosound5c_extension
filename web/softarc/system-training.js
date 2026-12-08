@@ -1,6 +1,11 @@
 (() => {
     const byId = id => document.getElementById(`training-${id}`);
     const sports = { swimming: ['Swim', '#60d9f4'], cycling: ['Bike', '#b8df77'], running: ['Run', '#ffa887'] };
+    const distances = [
+        ['sprint', 'Sprint', '750 m / 20 km / 5 km', '5K'],
+        ['olympic', 'Olympic', '1.5 km / 40 km / 10 km', '10K'],
+        ['half', 'Half Ironman', '1.9 km / 90 km / 21.1 km', 'Half marathon'],
+    ];
     const elapsed = mins => {
         const hours = Math.floor(mins / 60);
         return hours ? `${hours}h ${String(mins % 60).padStart(2, '0')}m` : `${mins}m`;
@@ -16,6 +21,7 @@
     }).format(new Date(value));
     const shortDate = value => format(`${value}T12:00:00Z`, 'UTC', { day: 'numeric', month: 'short' });
     let timer, request, lastSuccess, snapshot, selectedWeek, selectedItem = 0, view = 'overview';
+    let selectedDistance = 0;
     const pages = () => snapshot?.schedule_weeks || (snapshot ? [snapshot] : []);
     const page = () => pages().find(item => item.week_start === selectedWeek) || snapshot;
     const entries = () => page()?.activities || [];
@@ -93,33 +99,171 @@
         ? format(item.start, tz, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
         : shortDate(item.day);
     const distance = metres => metres >= 1000 ? `${(metres / 1000).toFixed(2)} km` : `${metres} m`;
+    const dayMs = 86400000;
+    const dayTime = value => Date.parse(`${value}T00:00:00Z`);
+    const timeLabel = (seconds, precise = false) => {
+        if (seconds == null) return '—';
+        if (!precise) seconds = 60 * Math.round(seconds / 60);
+        const hours = Math.floor(seconds / 3600);
+        const minutes = Math.floor((seconds % 3600) / 60);
+        const mins = String(minutes).padStart(hours ? 2 : 1, '0');
+        return `${hours ? `${hours}:` : ''}${mins}${precise ? `:${String(seconds % 60).padStart(2, '0')}` : hours ? '' : 'm'}`;
+    };
+
+    function drawTrend(canvas, points) {
+        if (!canvas.isConnected) return;
+        const width = canvas.clientWidth, height = canvas.clientHeight;
+        if (!width || !height) return;
+        const density = window.devicePixelRatio || 1;
+        canvas.width = width * density;
+        canvas.height = height * density;
+        const ctx = canvas.getContext('2d');
+        ctx.scale(density, density);
+        ctx.font = '11px system-ui, sans-serif';
+        const left = 45, right = width - 20, top = 11, bottom = height - 26;
+        const timed = points.filter(p => p.value?.total != null);
+        const times = timed.map(p => p.value.total);
+        const max = Math.max(...times), min = Math.min(...times);
+        const step = [60, 120, 300, 600, 900, 1800, 3600].find(s => (max - min) / s <= 3) || 7200;
+        const low = Math.max(0, Math.floor((min - step * .45) / step) * step);
+        const high = Math.ceil((max + step * .45) / step) * step;
+        const first = dayTime(points[0].date), last = dayTime(points.at(-1).date);
+        const x = stamp => first === last ? (left + right) / 2 : left + (right - left) * (stamp - first) / (last - first);
+        const y = value => bottom - (bottom - top) * (value - low) / (high - low);
+        for (let value = low; value <= high; value += step) {
+            ctx.strokeStyle = '#2a4051';
+            ctx.beginPath();
+            ctx.moveTo(left, y(value));
+            ctx.lineTo(right, y(value));
+            ctx.stroke();
+            ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#a1b5c6';
+            ctx.fillText(timeLabel(value), left - 7, y(value));
+        }
+        const ticks = first === last ? 1 : Math.min(4, Math.round((last - first) / dayMs) + 1);
+        for (let i = 0; i < ticks; i++) {
+            const stamp = ticks === 1 ? first : first + Math.round((last - first) / dayMs * i / (ticks - 1)) * dayMs;
+            ctx.textAlign = ticks === 1 ? 'center' : i === 0 ? 'left' : i === ticks - 1 ? 'right' : 'center';
+            ctx.textBaseline = 'top'; ctx.fillStyle = '#a1b5c6';
+            ctx.fillText(format(stamp, 'UTC', {day: 'numeric', month: 'short'}), x(stamp), bottom + 8);
+        }
+        ctx.strokeStyle = '#59d9f4'; ctx.lineWidth = 2;
+        let prev;
+        for (const point of points) {
+            const pos = point.value?.total == null ? null : [x(dayTime(point.date)), y(point.value.total)];
+            if (prev && pos && dayTime(point.date) - dayTime(prev.date) === dayMs) {
+                ctx.beginPath(); ctx.moveTo(...prev.pos); ctx.lineTo(...pos); ctx.stroke();
+            }
+            if (pos) {
+                ctx.fillStyle = '#59d9f4';
+                ctx.beginPath(); ctx.arc(...pos, point === timed.at(-1) ? 4.5 : 1.6, 0, 2 * Math.PI); ctx.fill();
+            }
+            prev = pos ? {date: point.date, pos} : null;
+        }
+    }
+
+    function renderEstimates(body, data) {
+        const [key, label, lengths, runLabel] = distances[selectedDistance];
+        const cutoff = dayTime(data.week_start) + 6 * dayMs;
+        const points = (snapshot.race_estimates || []).filter(p => dayTime(p.date) <= cutoff)
+            .map(p => ({date: p.date, value: p.formats[key]}));
+        const latest = points.at(-1);
+        const estimate = latest?.value;
+        const pane = add(body, 'div');
+        pane.className = 'training-estimates';
+        const tabs = add(pane, 'div');
+        tabs.className = 'training-distance-tabs';
+        distances.forEach((entry, index) => {
+            const button = add(tabs, 'button', entry[1]);
+            button.type = 'button';
+            button.setAttribute('aria-pressed', String(index === selectedDistance));
+            button.addEventListener('click', () => { selectedDistance = index; render(); });
+        });
+        const chart = add(pane, 'section');
+        chart.className = 'training-card training-estimate-chart';
+        const summary = add(chart, 'div');
+        summary.className = 'training-estimate-summary';
+        const time = add(summary, 'div');
+        add(time, 'span', 'Estimated finish').className = 'training-label';
+        add(time, 'strong', timeLabel(estimate?.total));
+        const context = add(summary, 'div');
+        add(context, 'span', lengths);
+        if (latest) add(context, 'small', `As of ${shortDate(latest.date)}`);
+        if (estimate?.total != null) add(chart, 'p', `${timeLabel(estimate.low)}–${timeLabel(estimate.high)} planning range`).className = 'training-estimate-range';
+        if (points.some(p => p.value?.total != null)) {
+            const canvas = add(chart, 'canvas');
+            canvas.setAttribute('role', 'img');
+            canvas.setAttribute('aria-label', `${label} estimated finish times by day`);
+            requestAnimationFrame(() => drawTrend(canvas, points));
+        } else {
+            const missing = estimate && Object.entries(estimate.legs).filter(([, value]) => value == null).map(([name]) => name);
+            add(chart, 'p', missing?.length ? `Waiting for Garmin ${missing.join(', ')} data.` : 'No estimates recorded for this week yet.').className = 'training-estimate-empty';
+        }
+        if (!estimate) return;
+        const splits = add(pane, 'div');
+        splits.className = 'training-estimate-splits';
+        const details = [
+            ['swim', 'Swim', estimate.swim_input?.source === 'pool' ? 'Pool pace' : 'Open water', '#60d9f4'],
+            ['t1', 'T1', 'Transition', '#a1b5c6'],
+            ['bike', 'Bike', 'Road rides', '#b8df77'],
+            ['t2', 'T2', 'Transition', '#a1b5c6'],
+            ['run', 'Run', `Garmin ${runLabel}`, '#ffa887'],
+        ];
+        for (const [leg, title, source, color] of details) {
+            const card = add(splits, 'div');
+            card.className = 'training-card';
+            add(card, 'span', title).className = 'training-label';
+            card.style.setProperty('--muted', color);
+            add(card, 'strong', timeLabel(estimate.legs[leg], true));
+            add(card, 'small', estimate.legs[leg] == null ? 'No data' : source);
+        }
+        const evidence = [estimate.garmin_run && `Garmin ${runLabel} ${timeLabel(estimate.garmin_run, true)}`,
+            estimate.swim_input && `Swim ${shortDate(estimate.swim_input.last)}`,
+            estimate.bike_input && `Ride ${shortDate(estimate.bike_input.last)}`].filter(Boolean);
+        if (evidence.length) add(pane, 'div', evidence.join(' · ')).className = 'training-estimate-evidence';
+        const limitations = [];
+        if (estimate.bike_input?.short) limitations.push(`Longest ride used ${Math.round(estimate.bike_input.longest / 1000)} km`);
+        if (estimate.swim_input?.older || estimate.bike_input?.older) limitations.push('Older training data');
+        if (limitations.length) add(pane, 'div', limitations.join(' · ')).className = 'training-estimate-limitations';
+    }
+
     function renderDrill(data) {
         const list = entries();
-        selectedItem = Math.max(0, Math.min(list.length - 1, selectedItem));
+        selectedItem = Math.max(0, Math.min(list.length, selectedItem));
+        byId('drill').classList.toggle('training-wheel-clear', view === 'estimates');
         const body = byId('drill-body');
         body.replaceChildren();
-        const item = list[selectedItem];
-        byId('drill-title').textContent = view === 'detail' && item ? item.title : weekLabel(data);
-        byId('drill-hint').textContent = view === 'detail' ? 'LEFT or GO · Back to workouts   •   WHEEL · Scroll'
-            : 'WHEEL · Select a workout   •   GO · Details   •   LEFT · Week';
-        if (!item) {
-            add(body, 'p', 'No activities in this week.');
+        const item = list[selectedItem - 1];
+        byId('drill-title').textContent = view === 'estimates' ? 'Training estimates'
+            : view === 'detail' && item ? item.title : weekLabel(data);
+        byId('drill-hint').textContent = view === 'estimates' ? 'WHEEL · Change distance   •   LEFT or GO · Back to workouts'
+            : view === 'detail' ? 'LEFT or GO · Back to workouts   •   WHEEL · Scroll'
+                : 'WHEEL · Select   •   GO · Open   •   LEFT · Week';
+        if (view === 'estimates') {
+            body.scrollTop = 0;
+            renderEstimates(body, data);
             return;
         }
         if (view === 'list') {
+            const estimates = add(body, 'button');
+            estimates.type = 'button';
+            estimates.className = `training-workout${selectedItem === 0 ? ' selected' : ''}`;
+            add(estimates, 'strong', 'Training estimates');
+            add(estimates, 'span', 'Sprint · Olympic · Half Ironman');
+            estimates.addEventListener('click', () => { selectedItem = 0; view = 'estimates'; render(); });
             list.forEach((entry, index) => {
                 const row = add(body, 'button');
                 row.type = 'button';
-                row.className = `training-workout${index === selectedItem ? ' selected' : ''}`;
+                row.className = `training-workout${index + 1 === selectedItem ? ' selected' : ''}`;
                 add(row, 'strong', `${labelFor(entry.sport)} · ${entry.title}`);
                 add(row, 'span', entry.execution === undefined ? entry.state : `${entry.state} · ${entry.execution}%`);
                 add(row, 'span', activityWhen(entry, data.timezone));
                 if (entry.weather?.reasons.length) add(row, 'small', '☂ Weather').className = 'alert';
-                row.addEventListener('click', () => { selectedItem = index; view = 'detail'; render(); });
+                row.addEventListener('click', () => { selectedItem = index + 1; view = 'detail'; render(); });
             });
             body.querySelector('.selected')?.scrollIntoView({block: 'nearest'});
             return;
         }
+        if (!item) return;
         body.scrollTop = 0;
         const facts = add(body, 'div');
         facts.className = 'training-item-facts';
@@ -152,7 +296,7 @@
     }
     function back() {
         if (view === 'overview') return false;
-        view = view === 'detail' ? 'list' : 'overview';
+        view = view === 'list' ? 'overview' : 'list';
         render();
         return true;
     }
@@ -203,15 +347,18 @@
             else if (view === 'list') {
                 selectedItem += delta;
                 render();
+            } else if (view === 'estimates') {
+                selectedDistance = (selectedDistance + delta + distances.length) % distances.length;
+                render();
             } else {
                 byId('drill-body').scrollTop += delta * Math.max(20, (speed || 1) * 12);
             }
         },
         go() {
             if (!snapshot) return;
-            if (view === 'detail') { back(); return; }
-            if (view === 'overview') view = 'list';
-            else if (entries().length) view = 'detail';
+            if (view === 'detail' || view === 'estimates') { back(); return; }
+            if (view === 'overview') { selectedItem = 0; view = 'list'; }
+            else view = selectedItem === 0 ? 'estimates' : 'detail';
             render();
         },
         back,
