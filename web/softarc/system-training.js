@@ -220,6 +220,16 @@
             estimate.swim_input && `Swim ${shortDate(estimate.swim_input.last)}`,
             estimate.bike_input && `Ride ${shortDate(estimate.bike_input.last)}`].filter(Boolean);
         if (evidence.length) add(pane, 'div', evidence.join(' · ')).className = 'training-estimate-evidence';
+        const fatigue = estimate.fatigue;
+        if (fatigue && estimate.garmin_run) {
+            const adjustment = [`Run +${fatigue.brick_pct}% off bike`,
+                fatigue.brick_pairs >= 3 ? `${fatigue.brick_pairs} matched bricks` : `${fatigue.brick_pairs}/3 bricks to personalise`];
+            if (fatigue.readiness != null) adjustment.push(`Readiness ${fatigue.readiness}/100`);
+            if (fatigue.recovery_pct) adjustment.push(`+${fatigue.recovery_pct}% recovery adjustment`);
+            else if (fatigue.readiness != null && fatigue.readiness < 50 && fatigue.recovery_pairs < 3)
+                adjustment.push('Wider range for low recovery');
+            add(pane, 'div', adjustment.join(' · ')).className = 'training-estimate-evidence';
+        }
         const limitations = [];
         if (estimate.bike_input?.short) limitations.push(`Longest ride used ${Math.round(estimate.bike_input.longest / 1000)} km`);
         if (estimate.swim_input?.older || estimate.bike_input?.older) limitations.push('Older training data');

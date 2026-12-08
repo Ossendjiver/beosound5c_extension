@@ -5,6 +5,8 @@ from datetime import date, timedelta
 from math import isfinite
 from statistics import median
 
+from race_fatigue import compare_fatigue, fatigue_inputs, recovery_history, run_factors
+
 
 HISTORY_DAYS = 84
 EVIDENCE_DAYS = 84
@@ -62,10 +64,12 @@ def _activities(rows):
         kind = (row.get("activityType") or {}).get("typeKey", "")
         stamp = row.get("startTimeLocal")
         day = _day(stamp)
-        if not day or row.get("parent"):
+        if not day:
             continue
-        if kind in SWIM_TYPES or kind in BIKE_TYPES or "running" in kind:
+        if kind in SWIM_TYPES or kind in BIKE_TYPES or kind == "multi_sport" or "running" in kind:
             activity_dates.append(stamp)
+        if row.get("parent"):
+            continue
         source = SWIM_TYPES.get(kind) or ("road" if kind in BIKE_TYPES else None)
         distance = _number(row.get("distance"))
         seconds = _number(row.get("movingDuration")) or _number(row.get("duration"))
@@ -105,7 +109,7 @@ def _split(samples, metres, day, swim):
                           "longest": round(longest), "older": old, "short": short}
 
 
-def _point(day, samples, predictions):
+def _point(day, samples, predictions, readiness=None, fatigue=None):
     window = [sample for sample in samples if 0 <= (day - sample[0]).days < EVIDENCE_DAYS]
     prediction_dates = [d for d in predictions if 0 <= (day - d).days <= RUN_PREDICTION_DAYS]
     swims = [s for s in window if s[1] != "road"]
@@ -116,7 +120,8 @@ def _point(day, samples, predictions):
         bike, bk_margin, bike_input = _split(rides, race.bike, day, False)
         run_date = max((d for d in prediction_dates if predictions[d].get(race.run_prediction)), default=None)
         run_base = predictions[run_date][race.run_prediction] if run_date else None
-        faster, central, slower = race.run_factors
+        (faster, central, slower), adjustment = run_factors(race.run_factors, bike, run_base, readiness,
+                                                          fatigue or ([], []))
         run = round(run_base * central) if run_base else None
         legs = {"swim": swim, "t1": race.t1, "bike": bike, "t2": race.t2, "run": run}
         total = low = high = None
@@ -127,14 +132,18 @@ def _point(day, samples, predictions):
             high = round(swim * (1 + sw_margin) + bike * (1 + bk_margin) + run_base * slower + transitions * 1.5)
         formats[name] = {"total": total, "low": low, "high": high, "legs": legs,
                          "swim_input": swim_input, "bike_input": bike_input,
-                         "garmin_run": run_base, "garmin_date": run_date.isoformat() if run_date else None}
+                         "garmin_run": run_base, "garmin_date": run_date.isoformat() if run_date else None,
+                         "fatigue": adjustment}
     return {"date": day.isoformat(), "formats": formats}
 
 
 def refresh_estimates(client, today, rows, previous):
     """Seed from Garmin's daily predictor, then keep one estimate per local day."""
     samples, latest_activity = _activities(rows)
-    if previous.get("checked") == today.isoformat() and previous.get("latest_activity") == latest_activity:
+    day_key = today.isoformat()
+    readiness = recovery_history(client, today, previous)
+    if (previous.get("checked") == day_key and previous.get("latest_activity") == latest_activity
+            and previous.get("fatigue_checked") == day_key and previous.get("readiness") == readiness):
         return previous
 
     first = today - timedelta(days=HISTORY_DAYS - 1)
@@ -150,9 +159,11 @@ def refresh_estimates(client, today, rows, previous):
         for offset in range(HISTORY_DAYS - 1):
             day = first + timedelta(days=offset)
             points.setdefault(day.isoformat(), _point(day, samples, predictions))
-    points[today.isoformat()] = _point(today, samples, predictions)
+    inputs = fatigue_inputs(client, today, rows)
+    points[day_key] = _point(today, samples, predictions, readiness.get(day_key, {}).get("score"),
+                            compare_fatigue(today, readiness, inputs))
     last = max((day for day in predictions if day <= today), default=None)
     prediction = (predictions[last] | {"calendarDate": last.isoformat()}) if last else None
-    return {"checked": today.isoformat(), "latest_activity": latest_activity,
+    return {"checked": day_key, "latest_activity": latest_activity, "readiness": readiness, "fatigue_checked": day_key,
             "prediction": prediction, "backfilled": backfilled,
             "points": [points[key] for key in sorted(points)]}
