@@ -378,6 +378,40 @@ def garmin_slot(description):
     return parts[1] if len(parts) == 3 and parts[0] == OWNER else None
 
 
+def garmin_bricks(sessions):
+    rides = {session.key: session for session in sessions if session.sport == "cycling"}
+    bricks = {}
+    for run in sessions:
+        ride = rides.get(run.after)
+        if (run.sport == "running" and ride and ride.day == run.day and ride.start
+                and run.start == ride.start + timedelta(minutes=ride.minutes + 5)):
+            bricks[ride.key] = run
+    return bricks
+
+
+def garmin_brick_body(ride, run, pool_length):
+    bike = garmin_body(ride, pool_length)
+    jog = garmin_body(run, pool_length)
+    bike_leg, = bike["workoutSegments"]
+    run_leg, = jog["workoutSegments"]
+    run_leg["segmentOrder"] = 2
+    for order, step in enumerate(run_leg["workoutSteps"], len(bike_leg["workoutSteps"]) + 1):
+        step["stepOrder"] = order
+    minutes = ride.minutes + run.minutes
+    notes = (f"Bike {ride.minutes} min · {session_target(ride).label}\n"
+             f"Transition 5 min\nRun {run.minutes} min · {session_target(run).label}")
+    body = bike | {
+        "workoutName": f"{ride.prefix} Brick ({minutes}min)",
+        "description": notes,
+        "sportType": {"sportTypeId": 10, "sportTypeKey": "multi_sport", "displayOrder": 5},
+        "sessionTransitionsEnabled": True,
+        "estimatedDurationInSecs": minutes * 60,
+        "workoutSegments": [bike_leg, run_leg],
+    }
+    body["description"] = f"{OWNER}/{ride.key}+{run.key}/{digest(body)[:16]}\n{notes}"
+    return body
+
+
 class GarminWorkouts:
     def __init__(self, client):
         self.client = client
@@ -434,15 +468,18 @@ class GarminWorkouts:
     def reconcile(self, sessions, first, last, pool_length, edited=frozenset()):
         variants = self.library()
         ids = {identifier for by_id in variants.values() for identifier in by_id}
-        edited_ids = {identifier for key in edited for identifier in variants.get(key, {})}
+        edited_ids = {identifier for key, by_id in variants.items()
+                      if any(slot in edited for slot in key.split("+")) for identifier in by_id}
         notes = {}
         scheduled = self.scheduled(first - DAY if edited_ids else first, last, ids, notes)
         scheduled = {identifier: [(day, entry) for day, entry in entries
                                   if day >= first or identifier in edited_ids]
                      for identifier, entries in scheduled.items()}
         keep = set()
+        bricks = garmin_bricks(sessions)
+        brick_runs = {run.key for run in bricks.values()}
         for session in sessions:
-            if session.sport == "race":
+            if session.sport == "race" or session.key in brick_runs:
                 continue
             if session.open_water:
                 title = f"{session.prefix} Open water · {session_target(session).label}{NOTE_SUFFIX}"
@@ -453,8 +490,9 @@ class GarminWorkouts:
                 else:
                     self.client.create_calendar_note(day, title, session.notes + "\n" + session_target(session).label)
                 continue
-            body = garmin_body(session, pool_length)
-            existing = variants.get(session.key, {})
+            run = bricks.get(session.key)
+            body = garmin_brick_body(session, run, pool_length) if run else garmin_body(session, pool_length)
+            existing = variants.get(garmin_slot(body["description"]), {})
             identifier = next(iter(existing), None)
             if identifier is None:
                 created = self.client.upload_workout(body)

@@ -1,6 +1,6 @@
 from datetime import date, datetime, timedelta
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 from zoneinfo import ZoneInfo
 
 from destinations import (CalendarWatch, GarminWorkouts, GoogleCalendar, apply_calendar_timing,
@@ -289,3 +289,45 @@ class TriathlonSyncTest(unittest.TestCase):
         scheduled = connector.scheduled(date(2026, 12, 30), date(2027, 1, 4), {"1"})
         self.assertEqual(scheduled, {"1": [(date(2027, 1, 2), 123)]})
         self.assertEqual(client.get_scheduled_workouts.call_count, 2)
+
+    def test_garmin_replaces_scheduled_brick_legs_with_one_multisport_workout(self):
+        run = next(s for s in self.sessions if s.after)
+        ride = next(s for s in self.sessions if s.key == run.after)
+        pool = self.config["pool_length_m"]
+        bike_body, run_body = [garmin_body(leg, pool) for leg in (ride, run)]
+        client = Mock()
+        client.get_workouts.side_effect = [[bike_body | {"workoutId": 1},
+                                            run_body | {"workoutId": 2}], []]
+        client.get_scheduled_workouts.return_value = {"calendarItems": [
+            {"workoutId": index, "id": index + 10, "date": ride.day.isoformat(), "itemType": "workout"}
+            for index in (1, 2)
+        ]}
+        client.upload_workout.return_value = {"workoutId": 3}
+
+        GarminWorkouts(client).reconcile([run, ride], ride.day, ride.day, pool)
+
+        client.upload_workout.assert_called_once()
+        body = client.upload_workout.call_args.args[0]
+        self.assertEqual(body["sportType"]["sportTypeKey"], "multi_sport")
+        self.assertTrue(body["sessionTransitionsEnabled"])
+        self.assertEqual(body["estimatedDurationInSecs"], (ride.minutes + run.minutes) * 60)
+        bike, jog = body["workoutSegments"]
+        self.assertEqual([leg["segmentOrder"] for leg in (bike, jog)], [1, 2])
+        self.assertEqual([leg["sportType"]["sportTypeKey"] for leg in (bike, jog)], ["cycling", "running"])
+        steps = [*bike["workoutSteps"], *jog["workoutSteps"]]
+        self.assertEqual([step["stepOrder"] for step in steps], list(range(1, len(steps) + 1)))
+        for segment, before in ((bike, bike_body), (jog, run_body)):
+            self.assertEqual(segment["workoutSteps"][0]["targetValueOne"],
+                             before["workoutSegments"][0]["workoutSteps"][0]["targetValueOne"])
+        client.assert_has_calls([call.schedule_workout("3", ride.day.isoformat()),
+                                 call.unschedule_workout(11), call.unschedule_workout(12)])
+
+    def test_garmin_schedules_a_detached_brick_run_by_itself(self):
+        run = next(s for s in self.sessions if s.after)
+        client = Mock()
+        client.get_workouts.return_value = []
+        client.get_scheduled_workouts.return_value = {"calendarItems": []}
+        client.upload_workout.return_value = {"workoutId": 1}
+        GarminWorkouts(client).reconcile([run], run.day, run.day, self.config["pool_length_m"])
+        client.upload_workout.assert_called_once()
+        self.assertEqual(client.upload_workout.call_args.args[0]["sportType"]["sportTypeKey"], "running")
