@@ -6,6 +6,7 @@ import re
 from urllib.parse import quote
 
 from plan import DAY, booking_window, workout_buffers, workout_title
+from training_speed import session_target
 
 
 OWNER = "bs5c-triathlon"
@@ -34,11 +35,9 @@ def calendar_body(session, tz):
         active_end = session.start + timedelta(minutes=session.minutes)
         purpose = ("travel and changing" if session.sport == "swimming" else
                    "stretching and prep/recovery")
-        steps = "\n".join(f"{step_length(unit, amount)} — {note}"
-                          for _, unit, amount, note in session.steps)
         timing = (f"Active workout {session.start:%H:%M}–{active_end:%H:%M}. "
                   f"Booked {before} min before and {after} min after for {purpose}.")
-        description = f"{timing}\n\n{session.notes}\n\n{steps}"
+        description = f"{timing}\n\n{session_description(session)}"
         summary = f"{session.prefix} · {workout_title(session)}"
     else:
         start = {"date": session.day.isoformat()}
@@ -66,6 +65,21 @@ def step_length(unit, amount):
     if unit == "distance":
         return f"{amount} m"
     return f"{amount // 60} min" if amount % 60 == 0 else f"{amount} sec"
+
+
+def session_description(session):
+    guide = session_target(session)
+    lines = [session.notes]
+    if guide:
+        lines.extend(("", f"Steady target: {guide.label}."))
+        if session.sport == "cycling":
+            lines.append("Use the speed range on comparable terrain; ride by effort in wind or on hills.")
+    if session.steps:
+        lines.append("")
+    for kind, unit, amount, note in session.steps:
+        target = session_target(session, kind, note)
+        lines.append(f"{step_length(unit, amount)} — {note}" + (f" · {target.label}" if target else ""))
+    return "\n".join(lines)
 
 
 def is_owned(event):
@@ -325,11 +339,26 @@ def garmin_body(session, pool_length):
                 if kind == "interval":
                     step.stepType = {"stepTypeId": workout.StepType.MAIN, "stepTypeKey": "main",
                                      "displayOrder": 8}
-        step.description = note
+        target = session_target(session, kind, note)
+        if target:
+            target_class = workout.SpeedTarget if session.sport == "cycling" else workout.PaceTarget
+            fields = {"workoutTargetTypeId": target_class.target_type,
+                      "workoutTargetTypeKey": target_class.target_type_key,
+                      "displayOrder": 2 if session.sport == "swimming" else 1}
+            if session.sport == "swimming":
+                step.secondaryTargetType = fields
+                step.secondaryTargetValueOne = target.low
+                step.secondaryTargetValueTwo = target.high
+            else:
+                step.targetType = fields
+                step.targetValueOne = target.low
+                step.targetValueTwo = target.high
+        step.description = f"{note} · {target.label}" if target else note
         steps.append(step)
     prefix = f"{OWNER}/{session.key}"
     workout_name = f"{session.prefix} {workout_title(session)}"
-    instance = models[session.sport](workoutName=workout_name, description=session.notes,
+    description = session.notes + f"\nSteady target: {session_target(session).label}."
+    instance = models[session.sport](workoutName=workout_name, description=description,
                                     estimatedDurationInSecs=session.minutes * 60, workoutSegments=[])
     instance.workoutSegments = [
         workout.WorkoutSegment(segmentOrder=1, sportType=instance.sportType, workoutSteps=steps)
@@ -340,7 +369,7 @@ def garmin_body(session, pool_length):
         body["poolLengthUnit"] = {"unitKey": "meter"}
         body["estimatedDistanceInMeters"] = sum(amount for _, unit, amount, _ in session.steps
                                                 if unit == "distance")
-    body["description"] = f"{prefix}/{digest(body)[:16]}\n{session.notes}"
+    body["description"] = f"{prefix}/{digest(body)[:16]}\n{description}"
     return body
 
 
@@ -416,13 +445,13 @@ class GarminWorkouts:
             if session.sport == "race":
                 continue
             if session.open_water:
-                title = f"{session.prefix} {workout_title(session)}{NOTE_SUFFIX}"
+                title = f"{session.prefix} Open water · {session_target(session).label}{NOTE_SUFFIX}"
                 day = session.day.isoformat()
                 matches = [key for key, entry in notes.items() if entry == (day, title)]
                 if matches:
                     notes.pop(matches[0])
                 else:
-                    self.client.create_calendar_note(day, title, session.notes)
+                    self.client.create_calendar_note(day, title, session.notes + "\n" + session_target(session).label)
                 continue
             body = garmin_body(session, pool_length)
             existing = variants.get(session.key, {})

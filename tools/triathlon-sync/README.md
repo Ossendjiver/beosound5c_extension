@@ -32,6 +32,8 @@ Turn the wheel on the Training overview to browse the campaign and recorded Garm
 
 The first successful hourly sync each Melbourne day refreshes the weather using Open-Meteo. It checks active workout times through seven days ahead and flags rain risk, thunderstorms, strong gusts and heat in the dashboard. It uses Melbourne city coordinates by default, with optional latitude and longitude in a `weather_location` object. The forecast is regional and cannot assess open-water conditions. Weather flags leave the schedule in place. [Open-Meteo forecast documentation](https://open-meteo.com/en/docs)
 
+The starting speed references are 1:55/100 m for swimming, 4:50/km for running and 27 km/h for cycling. Calendar, Garmin and the Training details show ranges appropriate to the prescribed step. Pool rests have no pace target. The optional `training_speeds` config sets the initial values in seconds per 100 m, seconds per km and km/h. The connector reviews the Monday–Sunday training week once, after 3 pm Melbourne time and after Sunday's last scheduled workout. Each sport needs eligible sessions on two distinct days before its reference changes. Race days and incompatible routes or modes are excluded, and changes are capped at 2 sec/100 m, 5 sec/km and 0.5 km/h per review.
+
 Training references are Dermott Hayes’s 12-week *Conquer Your First 70.3!* (April 2020) and eight-week *Middle Prep in 8 Weeks!* (July 2017).
 
 ## Install on the BS5C

@@ -4,7 +4,7 @@ from datetime import date, timedelta
 import re
 from statistics import mean
 
-from destinations import google_time, private, step_length
+from destinations import google_time, private, session_description
 from plan import DAY, SPORTS, plan_end, workout_title
 from training_weather import workout_weather
 
@@ -67,11 +67,9 @@ def training_snapshot(config, now, history, events, sessions, suppressed, previo
     for session in sessions:
         if first <= session.day <= last and session.sport in SPORTS:
             distance = sum(amount for _, unit, amount, _ in session.steps if unit == "distance")
-            details = "\n".join(f"{step_length(unit, amount)} — {note}"
-                                for _, unit, amount, note in session.steps)
             entry = _slot(session.key, session.day, session.sport, session.minutes, distance,
                           start=session.start.isoformat() if session.start else None,
-                          title=workout_title(session), details=f"{session.notes}\n\n{details}",
+                          title=workout_title(session), details=session_description(session),
                           open_water=session.open_water)
             slots[entry["key"]] = entry
 

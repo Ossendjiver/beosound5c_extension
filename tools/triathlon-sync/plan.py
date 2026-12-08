@@ -34,6 +34,7 @@ class Session:
     duration_locked: bool = False
     buffers: tuple[int, int] | None = None
     open_water: bool = False
+    speed_baseline: float | None = None
 
 
 def workout_title(session):

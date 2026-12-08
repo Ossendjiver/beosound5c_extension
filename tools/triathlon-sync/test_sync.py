@@ -8,6 +8,7 @@ from destinations import (CalendarWatch, GarminWorkouts, GoogleCalendar, apply_c
 from plan import Activity, booking_window, build_plan, place_sessions, workout_buffers
 from sync import HERE, load_config
 from training_status import training_history, training_snapshot
+from training_speed import BASE, review_baselines, session_target
 from training_weather import workout_weather
 
 
@@ -193,6 +194,37 @@ class TriathlonSyncTest(unittest.TestCase):
         self.assertIsNone(workout_weather(entry | {"sport": "swimming"}, forecast, self.now))
         self.assertIsNone(workout_weather(entry | {"start": (target + timedelta(days=1)).isoformat()},
                                          forecast, self.now))
+
+    def test_targets_reach_calendar_and_garmin_in_correct_units(self):
+        bike = next(s for s in self.sessions if s.sport == "cycling")
+        target = session_target(bike)
+        self.assertEqual(target.label, "25–29 km/h")
+        self.assertIn("Steady target: 25–29 km/h", calendar_body(bike, self.tz)["description"])
+        swim = garmin_body(self.swim, 25)["workoutSegments"][0]["workoutSteps"]
+        swim_set = next(step for step in swim if step["stepType"]["stepTypeKey"] == "main")
+        self.assertEqual(swim_set["secondaryTargetType"]["workoutTargetTypeKey"], "pace.zone")
+        self.assertAlmostEqual(swim_set["secondaryTargetValueOne"], 100 / 120)
+        self.assertAlmostEqual(swim_set["secondaryTargetValueTwo"], 100 / 110)
+        self.assertNotIn("secondaryTargetType", next(
+            step for step in swim if step["stepType"]["stepTypeKey"] == "rest"))
+        ride_set = next(step for step in garmin_body(bike, 25)["workoutSegments"][0]["workoutSteps"]
+                        if step["stepType"]["stepTypeKey"] == "interval")
+        self.assertAlmostEqual(ride_set["targetValueOne"], 25 / 3.6)
+        self.assertAlmostEqual(ride_set["targetValueTwo"], 29 / 3.6)
+
+    def test_weekly_review_waits_for_sunday_and_caps_change(self):
+        previous = {"through": "2026-12-06", "baselines": BASE, "samples": {}}
+        sunday = datetime(2026, 12, 13, 16, tzinfo=self.tz)
+        rows = [{"activityId": i, "startTimeLocal": f"2026-12-{day:02d}T09:00:00",
+                 "activityType": {"typeKey": kind}, "distance": 10000, "duration": 2400}
+                for i, day, kind in ((1, 8, "running"), (2, 10, "running"), (3, 12, "trail_running"))]
+        end = sunday + timedelta(hours=1)
+        self.assertEqual(review_baselines(self.config, sunday, rows, previous, end), previous)
+        reviewed = review_baselines(self.config, end, rows, previous, end)
+        self.assertEqual(reviewed["through"], "2026-12-13")
+        self.assertEqual(reviewed["baselines"], BASE | {"running": 285})
+        self.assertEqual(reviewed["samples"]["running"], 2)
+        self.assertEqual(review_baselines(self.config, end + timedelta(hours=3), [], reviewed), reviewed)
 
     def test_manual_deletion_is_sticky_and_automatic_delete_is_not(self):
         watch = CalendarWatch({}, Mock())

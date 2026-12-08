@@ -10,9 +10,11 @@ import re
 import sys
 from zoneinfo import ZoneInfo
 
-from destinations import CalendarWatch, GarminWorkouts, GoogleCalendar, SCOPE, apply_calendar_timing, digest
+from destinations import (CalendarWatch, GarminWorkouts, GoogleCalendar, SCOPE, apply_calendar_timing,
+                          digest, google_time, private)
 from plan import Activity, DAY, SPORTS, build_plan, from_garmin, place_sessions, plan_end
 from training_status import training_history
+from training_speed import BASE, LIMITS, review_baselines, session_target
 from training_weather import daily_forecast
 
 
@@ -49,6 +51,9 @@ def load_config(path):
         if sport not in SPORTS:
             raise ValueError(f"Unsupported setback sport: {sport}")
         date.fromisoformat(day)
+    for sport, target in config.get("training_speeds", {}).items():
+        if sport not in BASE or not isinstance(target, (float, int)) or not LIMITS[sport][0] <= target <= LIMITS[sport][1]:
+            raise ValueError(f"Invalid training speed for {sport}")
     return config
 
 
@@ -125,7 +130,8 @@ def show_plan(sessions):
         when = session.start.strftime("%Y-%m-%d %H:%M") if session.start else session.day.isoformat()
         length = f" ({session.minutes} min)" if session.minutes else ""
         title = f"{session.prefix} {session.title}" if session.prefix else session.title
-        print(f"{when}  {title}{length}")
+        target = session_target(session)
+        print(f"{when}  {title}{length}" + (f" · {target.label}" if target else ""))
 
 
 def run_sync(config, state, apply):
@@ -165,6 +171,15 @@ def run_sync(config, state, apply):
             ]}))
         planned = [s for s in build_plan(config, today, history, moves) if s.day >= first]
         events = calendar.managed()
+        sunday_end = None
+        if today.weekday() == 6:
+            sunday_end = max((google_time(e["end"], tz) for e in events
+                              if "dateTime" in e["start"]
+                              and not private(e).get("slot", "").startswith("race-")
+                              and google_time(e["start"], tz).astimezone(tz).date() == today), default=None)
+        speed_path = state / "training-speeds.json"
+        previous_speeds = json.loads(speed_path.read_text()) if speed_path.exists() else {}
+        speeds = review_baselines(config, now, rows, previous_speeds, sunday_end)
         suppressed = watch.deletions(events, today, commit=apply)
 
         def restore_slot(key):
@@ -174,6 +189,7 @@ def run_sync(config, state, apply):
                          if s.key == origin), None)
 
         planned, edited = apply_calendar_timing(planned, events, suppressed, now, restore_slot)
+        planned = [replace(s, speed_baseline=speeds["baselines"].get(s.sport)) for s in planned]
         desired_end = max([last, *(s.day for s in planned)])
         scan_end = max(scan_end, desired_end)
         busy, existing_races = (calendar.availability(today, desired_end, config)
@@ -184,6 +200,9 @@ def run_sync(config, state, apply):
         if not apply:
             show_plan(sessions)
             return
+        if speeds != previous_speeds:
+            save_state(speed_path, json.dumps(speeds))
+            print(f"Training speed review through {speeds['through']}: {speeds['baselines']}")
         # Apply Garmin first. A retry reads both services again and repairs an interrupted sync.
         if (today if edited else first) <= scan_end:
             # Record the expanded horizon before publishing, so retries can still find

@@ -3,6 +3,7 @@
   "timezone": "Australia/Melbourne",
   "google_calendar_id": "primary",
   "pool_length_m": 25,
+  "training_speeds": {"swimming": 115, "running": 290, "cycling": 27},
   "weekday_times": ["06:30", "17:30"],
   "weekend_times": ["08:00", "10:00", "16:00"],
   "morning_sessions": {
