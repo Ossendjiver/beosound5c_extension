@@ -87,6 +87,33 @@
 .training-footer div { min-width: 0; }
 .training-footer strong { color: #e6f2fa; font-weight: 500; font-size: clamp(10px, 1.9vw, 14px); }
 .training-footer > span { flex: none; color: var(--muted); font-size: 11px; }
+.training-footer > span > span { display: block; text-align: right; }
+#training-weather { color: #f7c276; }
+.training-week-picker { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.training-week-picker button, #training-back {
+    appearance: none; border: 1px solid #253544; color: #b6d4e7; background: #101923;
+    border-radius: 7px; padding: 2px 8px; font: inherit; cursor: pointer;
+}
+.training-week-picker button:disabled { opacity: .35; }
+.training-drill { display: grid; height: 100%; max-width: 790px; gap: 12px; grid-template-rows: auto minmax(0, 1fr) auto; }
+.training-drill .training-header h2 { overflow: hidden; text-overflow: ellipsis; }
+.training-drill-body { overflow: auto; min-height: 0; scrollbar-width: thin; }
+.training-drill .training-footer { color: #a1b5c6; font-size: 12px; }
+.training-workout {
+    width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 12px; margin-bottom: 7px; text-align: left; color: #e8f4fb;
+    background: #0e1823; border: 1px solid #253544; border-radius: 10px;
+    padding: 9px 12px; cursor: pointer;
+}
+.training-workout.selected { border-color: #59d9f4; background: #172b38; }
+.training-workout strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.training-workout span, .training-workout small { color: #a1b5c6; font-size: 12px; }
+.training-workout small.alert { color: #f7c276; }
+.training-item-details { white-space: pre-wrap; line-height: 1.55; font-size: 14px; padding-top: 12px; color: #bfd1de; }
+.training-item-facts { color: #e6f2fa; line-height: 1.7; font-size: 15px; }
+.training-item-weather { color: #f7c276; padding-top: 10px; font-size: 14px; line-height: 1.5; }
+.nav-hint.training-nav > span:last-child { font-size: 0; }
+.nav-hint.training-nav > span:last-child::after { content: 'Weeks / Workouts'; font-size: 11px; }
 @media (max-width: 650px) {
     #app:has(#training.active) { padding: 26px 34px; }
     .section-nav:has([data-section="training"]) .section-tab { font-size: 13px; letter-spacing: 1px; }

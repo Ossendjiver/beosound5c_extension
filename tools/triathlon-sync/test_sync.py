@@ -7,7 +7,8 @@ from destinations import (CalendarWatch, GarminWorkouts, GoogleCalendar, apply_c
                           calendar_body, garmin_body)
 from plan import Activity, booking_window, build_plan, place_sessions, workout_buffers
 from sync import HERE, load_config
-from training_status import training_snapshot
+from training_status import training_history, training_snapshot
+from training_weather import workout_weather
 
 
 class TriathlonSyncTest(unittest.TestCase):
@@ -169,6 +170,29 @@ class TriathlonSyncTest(unittest.TestCase):
         stats, _ = training_snapshot(self.config, now, history, [], [self.swim], set(), previous)
         self.assertEqual((stats["completed"], stats["required"], stats["execution"]), (1, 2, 80))
         self.assertEqual(stats["active_minutes"], 36)
+
+    def test_dashboard_includes_past_actuals_and_all_campaign_weeks(self):
+        history = [Activity(date(2026, 11, 30), "cycling", 65, 23000, "Morning ride")]
+        data, _ = training_history(self.config, self.now, history, [], self.sessions, set(), [], {})
+        weeks = data["schedule_weeks"]
+        self.assertEqual(weeks[0]["week_start"], "2026-11-30")
+        entry = weeks[0]["activities"][0]
+        self.assertEqual((entry["state"], entry["title"], entry["actual"]["distance"]),
+                         ("Recorded", "Morning ride", 23000))
+        self.assertEqual(weeks[-1]["week_number"], 15)
+        self.assertEqual(data["week_start"], "2026-12-07")
+
+    def test_weather_flags_rain_seven_days_out_and_ignores_pool(self):
+        target = self.now + timedelta(days=7, hours=8, minutes=30)
+        forecast = {"hourly": {"time": ["2026-12-14T08:00", "2026-12-14T09:00"],
+                               "precipitation_probability": [65, 80], "precipitation": [2, 3],
+                               "wind_gusts_10m": [10, 12], "temperature_2m": [17, 18],
+                               "weather_code": [63, 63]}}
+        entry = {"sport": "cycling", "start": target.isoformat(), "minutes": 65}
+        self.assertEqual(workout_weather(entry, forecast, self.now)["reasons"], ["Rain risk 80%"])
+        self.assertIsNone(workout_weather(entry | {"sport": "swimming"}, forecast, self.now))
+        self.assertIsNone(workout_weather(entry | {"start": (target + timedelta(days=1)).isoformat()},
+                                         forecast, self.now))
 
     def test_manual_deletion_is_sticky_and_automatic_delete_is_not(self):
         watch = CalendarWatch({}, Mock())

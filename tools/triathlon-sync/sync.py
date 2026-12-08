@@ -1,6 +1,6 @@
 import argparse
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import date, datetime, time
 from getpass import getpass
 import json
@@ -12,7 +12,8 @@ from zoneinfo import ZoneInfo
 
 from destinations import CalendarWatch, GarminWorkouts, GoogleCalendar, SCOPE, apply_calendar_timing, digest
 from plan import Activity, DAY, SPORTS, build_plan, from_garmin, place_sessions, plan_end
-from training_status import training_snapshot
+from training_status import training_history
+from training_weather import daily_forecast
 
 
 HERE = Path(__file__).resolve().parent
@@ -146,8 +147,22 @@ def run_sync(config, state, apply):
     calendar, google_credentials = connect_calendar(state, config, tz)
     try:
         history_start = today - 42 * DAY
+        archive_path = state / "training-activities.json"
+        archive = json.loads(archive_path.read_text()) if apply and archive_path.exists() else {}
+        if apply:
+            if archive:
+                history_start = min(history_start, date.fromisoformat(archive["through"]) + DAY)
+            else:
+                history_start = min(history_start, date.fromisoformat(config["start"]) - 364 * DAY)
         rows = garmin.get_activities_by_date(history_start.isoformat(), today.isoformat())
         history = from_garmin(rows, history_start, today)
+        if apply:
+            historical = [Activity(**(a | {"day": date.fromisoformat(a["day"])}))
+                          for a in archive.get("activities", []) if a["day"] < history_start.isoformat()]
+            history = historical + history
+            save_state(archive_path, json.dumps({"through": today.isoformat(), "activities": [
+                asdict(a) | {"day": a.day.isoformat()} for a in history
+            ]}))
         planned = [s for s in build_plan(config, today, history, moves) if s.day >= first]
         events = calendar.managed()
         suppressed = watch.deletions(events, today, commit=apply)
@@ -179,7 +194,8 @@ def run_sync(config, state, apply):
         calendar.reconcile([s for s in sessions if s.key not in existing_races], first, events, watch, edited)
         training_slots = state / "training-week-slots.json"
         previous = json.loads(training_slots.read_text()) if training_slots.exists() else []
-        status, slots = training_snapshot(config, now, history, events, sessions, suppressed, previous)
+        forecast = daily_forecast(config, now, state / "training-forecast.json", save_state)
+        status, slots = training_history(config, now, history, events, sessions, suppressed, previous, forecast)
         save_state(training_slots, json.dumps(slots))
         save_state(state / "training-status.json", json.dumps(status))
         moves = {key: day for key, day in moves.items() if today - 7 * DAY <= day <= today}

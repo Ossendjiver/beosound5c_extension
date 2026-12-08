@@ -22,7 +22,7 @@ if [[ ! -x "$install_dir/venv/bin/python" ]]; then
     fi
 fi
 "$install_dir/venv/bin/python" -m pip install -r "$source_dir/requirements.txt"
-install -m 600 "$source_dir"/{sync.py,plan.py,destinations.py,training_status.py,config.example.json} "$install_dir/"
+install -m 600 "$source_dir"/{sync.py,plan.py,destinations.py,training_status.py,training_weather.py,config.example.json} "$install_dir/"
 if [[ ! -e "$config_dir/config.json" ]]; then
     install -m 600 "$source_dir/config.example.json" "$config_dir/config.json"
 fi

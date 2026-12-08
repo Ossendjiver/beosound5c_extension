@@ -13,6 +13,8 @@ class Activity:
     sport: str
     minutes: float
     distance: float = 0
+    name: str = ""
+    start: str = ""
 
 
 @dataclass(frozen=True)
@@ -83,7 +85,9 @@ def from_garmin(rows, first, today):
         day = date.fromisoformat(row["startTimeLocal"][:10])
         minutes = float(row.get("duration") or 0) / 60
         if first <= day <= today and minutes > 0:
-            activities.append(Activity(day, sport, minutes, float(row.get("distance") or 0)))
+            local_start = datetime.fromisoformat(row["startTimeLocal"]).isoformat()
+            activities.append(Activity(day, sport, minutes, float(row.get("distance") or 0),
+                                       row.get("activityName") or "", local_start))
     return activities
 
 

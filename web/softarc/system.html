@@ -1174,7 +1174,11 @@
             <div class="training-message" id="training-message" role="status">Loading training…</div>
             <div class="training-dashboard" id="training-dashboard" hidden>
                 <header class="training-header">
-                    <h2 id="training-week">This week</h2>
+                    <div class="training-week-picker">
+                        <button type="button" id="training-earlier" aria-label="Earlier week">‹</button>
+                        <h2 id="training-week">This week</h2>
+                        <button type="button" id="training-later" aria-label="Later week">›</button>
+                    </div>
                     <div class="training-race" id="training-race"></div>
                 </header>
                 <div class="training-metrics">
@@ -1202,12 +1206,19 @@
                 </div>
                 <footer class="training-footer">
                     <div><span class="training-label">Next up</span><strong id="training-next"></strong></div>
-                    <span id="training-updated"></span>
+                    <span><span id="training-weather"></span><span id="training-updated"></span></span>
                 </footer>
+            </div>
+            <div class="training-drill" id="training-drill" hidden>
+                <header class="training-header"><h2 id="training-drill-title"></h2>
+                    <button type="button" id="training-back">‹ Back</button>
+                </header>
+                <div class="training-drill-body" id="training-drill-body"></div>
+                <footer class="training-footer" id="training-drill-hint"></footer>
             </div>
         </div>
 
-        <div class="nav-hint">
+        <div class="nav-hint" id="system-nav-hint">
             <span><span class="key">LEFT/RIGHT</span> Sections</span>
             <span><span class="key">WHEEL</span> Scroll / Select</span>
         </div>
@@ -2155,6 +2166,10 @@
                     return;
                 }
 
+                if (section === 'training') {
+                    if (button === 'go') { window.systemTraining.go(); return; }
+                    if (button === 'left' && window.systemTraining.back()) return;
+                }
                 if (button === 'left') {
                     this.currentSection = (this.currentSection - 1 + this.sections.length) % this.sections.length;
                     this.updateSection();
@@ -2192,7 +2207,9 @@
 
                 const section = this.sections[this.currentSection];
 
-                if (section === 'services') {
+                if (section === 'training') {
+                    window.systemTraining.roll(direction, speed);
+                } else if (section === 'services') {
                     if (SUBCARDS[this.currentSubcard].id === 'tidal-download' && this.tidalTrackEditing) {
                         this.adjustTidalCount(direction === 'clock' ? 50 : -50);
                         return;
@@ -2247,6 +2264,7 @@
 
                 const section = this.sections[this.currentSection];
 
+                document.getElementById('system-nav-hint').classList.toggle('training-nav', section === 'training');
                 if (section === 'training') window.systemTraining.start();
                 else window.systemTraining.stop();
 

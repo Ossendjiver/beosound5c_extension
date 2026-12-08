@@ -28,6 +28,10 @@ Use the optional `non_blocking_all_day_titles` setting for exact names of calend
 
 In System → Training, the BS5C shows weekly completion by sport, active time, four-week trend, upcoming workout and race. Plan execution averages completed time or swim distance as a percentage of the matched target, capped at 100% per workout. The dashboard reads a private snapshot refreshed by the hourly sync and available only in the local kiosk.
 
+Turn the wheel on the Training overview to browse the campaign and recorded Garmin weeks. GO opens that week's list, and GO again opens the selected workout's target, steps, recorded results and forecast. Use LEFT to go back. The first sync backfills the available swim, bike and run history from up to one year before the campaign. New weeks are kept in the on-device archive.
+
+The first successful hourly sync each Melbourne day refreshes the weather using Open-Meteo. It checks active workout times through seven days ahead and flags rain risk, thunderstorms, strong gusts and heat in the dashboard. It uses Melbourne city coordinates by default, with optional latitude and longitude in a `weather_location` object. The forecast is regional and cannot assess open-water conditions. Weather flags leave the schedule in place. [Open-Meteo forecast documentation](https://open-meteo.com/en/docs)
+
 Training references are Dermott Hayes’s 12-week *Conquer Your First 70.3!* (April 2020) and eight-week *Middle Prep in 8 Weeks!* (July 2017).
 
 ## Install on the BS5C

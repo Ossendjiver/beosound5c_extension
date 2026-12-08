@@ -4,13 +4,14 @@ from datetime import date, timedelta
 import re
 from statistics import mean
 
-from destinations import google_time, private
-from plan import DAY, SPORTS, workout_title
+from destinations import google_time, private, step_length
+from plan import DAY, SPORTS, plan_end, workout_title
+from training_weather import workout_weather
 
 
-def _slot(key, day, sport, minutes, distance=0):
+def _slot(key, day, sport, minutes, distance=0, **details):
     return {"key": key.removesuffix("-reflow"), "day": day.isoformat(),
-            "sport": sport, "minutes": minutes, "distance": distance}
+            "sport": sport, "minutes": minutes, "distance": distance, **details}
 
 
 def _matches(slots, history, first, today):
@@ -30,13 +31,14 @@ def _matches(slots, history, first, today):
     for _, index, key, ratio in sorted(candidates):
         if index not in used and key not in matched:
             used.add(index)
-            matched[key] = min(1, ratio)
-    return matched
+            matched[key] = (min(1, ratio), activities[index])
+    return matched, [a for index, a in enumerate(activities) if index not in used]
 
 
-def training_snapshot(config, now, history, events, sessions, suppressed, previous):
+def training_snapshot(config, now, history, events, sessions, suppressed, previous,
+                      week_start=None, forecast=None):
     today = now.date()
-    first = today - today.weekday() * DAY
+    first = week_start or today - today.weekday() * DAY
     last = first + 6 * DAY
     ignored = {key.removesuffix("-reflow") for key in suppressed}
     slots, calendar_slots = {}, {}
@@ -47,12 +49,17 @@ def training_snapshot(config, now, history, events, sessions, suppressed, previo
         if not key or key.startswith("race-") or "dateTime" not in event["start"]:
             continue
         start = google_time(event["start"], now.tzinfo).astimezone(now.tzinfo)
-        day = (start + timedelta(minutes=int(props.get("writtenBefore", 0)))).date()
-        length = re.search(r"\((\d+)\s*min\)\s*$", event.get("summary", ""))
+        start += timedelta(minutes=int(props.get("writtenBefore", 0)))
+        day = start.date()
+        title = event.get("summary", "").split(" · ", 1)[-1]
+        length = re.search(r"\((\d+)\s*min\)\s*$", title)
         if first <= day <= last and length and int(length[1]) > 0:
             sport = key.removesuffix("-reflow").rsplit("-", 1)[-1]
-            distance = re.search(r"(\d+) m total", event.get("description", ""))
-            entry = _slot(key, day, sport, int(length[1]), int(distance[1]) if distance else 0)
+            description = event.get("description") or ""
+            distance = re.search(r"(\d+) m total", description)
+            entry = _slot(key, day, sport, int(length[1]), int(distance[1]) if distance else 0,
+                          start=start.isoformat(), title=title, details=description,
+                          open_water=title.startswith("Open water"))
             calendar_slots[entry["key"]] = entry
             if day <= today:
                 slots[entry["key"]] = entry
@@ -60,17 +67,23 @@ def training_snapshot(config, now, history, events, sessions, suppressed, previo
     for session in sessions:
         if first <= session.day <= last and session.sport in SPORTS:
             distance = sum(amount for _, unit, amount, _ in session.steps if unit == "distance")
-            entry = _slot(session.key, session.day, session.sport, session.minutes, distance)
+            details = "\n".join(f"{step_length(unit, amount)} — {note}"
+                                for _, unit, amount, note in session.steps)
+            entry = _slot(session.key, session.day, session.sport, session.minutes, distance,
+                          start=session.start.isoformat() if session.start else None,
+                          title=workout_title(session), details=f"{session.notes}\n\n{details}",
+                          open_water=session.open_water)
             slots[entry["key"]] = entry
 
     candidates = {s["key"]: s for s in previous if first <= date.fromisoformat(s["day"]) <= last}
     candidates.update(calendar_slots)
     candidates.update(slots)
     candidates = {key: slot for key, slot in candidates.items() if key not in ignored}
-    matched = _matches(candidates, history, first, today)
-    active_slots = [slot for key, slot in candidates.items() if key in slots or key in matched]
+    matched, extra = _matches(candidates, history, first, min(today, last))
+    active_slots = [slot for key, slot in candidates.items() if key in slots or key in matched
+                    or date.fromisoformat(slot["day"]) < today]
 
-    week_history = [a for a in history if first <= a.day <= today]
+    week_history = [a for a in history if first <= a.day <= min(today, last)]
     sports = [{
         "sport": sport,
         "required": sum(s["sport"] == sport for s in active_slots),
@@ -83,7 +96,7 @@ def training_snapshot(config, now, history, events, sessions, suppressed, previo
         minutes = round(sum(a.minutes for a in history if start <= a.day < start + 7 * DAY))
         weeks.append({"date": start.isoformat(), "minutes": minutes})
 
-    upcoming = min((s for s in sessions if s.start and s.start > now
+    upcoming = min((s for s in sessions if s.start and s.start > now and first <= s.day <= last
                     and s.key.removesuffix("-reflow") not in matched),
                    key=lambda s: s.start, default=None)
     # Ordinary same-day workouts are frozen by sync.py and therefore come
@@ -98,7 +111,8 @@ def training_snapshot(config, now, history, events, sessions, suppressed, previo
             continue
         start = google_time(timing, now.tzinfo).astimezone(now.tzinfo)
         start += timedelta(minutes=int(private(event).get("writtenBefore", 0)))
-        if start.date() == today and start > now and (not next_workout or start.isoformat() < next_workout["start"]):
+        if first <= start.date() <= last and start.date() == today and start > now and (
+                not next_workout or start.isoformat() < next_workout["start"]):
             label = event.get("summary", "").split(" · ", 1)[-1]
             sport = private(event)["slot"].removesuffix("-reflow").rsplit("-", 1)[-1]
             next_workout = {"title": label, "sport": sport, "start": start.isoformat()}
@@ -106,15 +120,59 @@ def training_snapshot(config, now, history, events, sessions, suppressed, previo
     races = sorted((race for race in config["races"].values() if race["date"] >= today.isoformat()),
                    key=lambda race: race["date"])
     race = races[0] if races else None
-    week = (first - date.fromisoformat(config["start"])).days // 7 + 1
+    plan_start = date.fromisoformat(config["start"])
+    week = (first - (plan_start - plan_start.weekday() * DAY)).days // 7 + 1
+    activities = []
+    for slot in active_slots:
+        match = matched.get(slot["key"])
+        item = slot | {"title": slot.get("title") or slot["sport"].capitalize(),
+                       "state": "Completed" if match else "Missed" if slot["day"] < today.isoformat() else "Planned",
+                       "weather": workout_weather(slot, forecast or {}, now)}
+        if match:
+            score, a = match
+            item["actual"] = _actual(a)
+            item["execution"] = round(score * 100)
+        activities.append(item)
+    for a in extra:
+        activities.append({"day": a.day.isoformat(), "sport": a.sport,
+                           "title": a.name or a.sport.capitalize(), "state": "Recorded",
+                           "start": None, "minutes": round(a.minutes), "actual": _actual(a)})
+    for race in config["races"].values():
+        if first.isoformat() <= race["date"] <= last.isoformat():
+            activities.append({"day": race["date"], "title": race["name"], "sport": "race",
+                               "state": "Race", "details": race["location"], "start": None})
+    activities.sort(key=lambda item: (item["day"], item.get("start") or item.get("actual", {}).get("start") or ""))
     return {
         "updated": now.isoformat(), "timezone": config["timezone"],
         "week_start": first.isoformat(), "week_number": week,
         "completed": len(matched), "required": len(active_slots),
         "active_minutes": sum(s["minutes"] for s in sports),
         "planned_minutes": sum(s["minutes"] for s in active_slots),
-        "execution": round(mean(matched.values()) * 100) if matched else None,
+        "execution": round(mean(score for score, _ in matched.values()) * 100) if matched else None,
         "sports": sports, "weeks": weeks, "next_workout": next_workout,
+        "activities": activities,
         "next_race": {"title": race["name"], "date": race["date"],
                       "days": (date.fromisoformat(race["date"]) - today).days} if race else None,
     }, active_slots
+
+
+def _actual(activity):
+    return {"day": activity.day.isoformat(), "minutes": round(activity.minutes),
+            "distance": round(activity.distance), "start": activity.start, "title": activity.name}
+
+
+def training_history(config, now, history, events, sessions, suppressed, previous, forecast):
+    today = now.date()
+    current = today - today.weekday() * DAY
+    start = min(date.fromisoformat(config["start"]), min((a.day for a in history), default=today), today)
+    first = start - start.weekday() * DAY
+    last = max(current, plan_end(config), max((s.day for s in sessions), default=today))
+    pages, slots = [], []
+    while first <= last:
+        page, week_slots = training_snapshot(config, now, history, events, sessions,
+                                             suppressed, previous, first, forecast)
+        pages.append(page)
+        slots.extend(week_slots)
+        first += 7 * DAY
+    status = next(page for page in pages if page["week_start"] == current.isoformat())
+    return status | {"schedule_weeks": pages, "forecast_checked": forecast.get("checked")}, slots
