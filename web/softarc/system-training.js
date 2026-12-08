@@ -21,7 +21,11 @@
     }).format(new Date(value));
     const shortDate = value => format(`${value}T12:00:00Z`, 'UTC', { day: 'numeric', month: 'short' });
     let timer, request, lastSuccess, snapshot, selectedWeek, selectedItem = 0, view = 'overview';
-    let selectedDistance = 0;
+    let selectedDistance = 0, selectedLevelPage = 0;
+    const trainingLinks = [
+        ['estimates', 'Training estimates', 'Sprint · Olympic · Half Ironman'],
+        ['level', 'Training level', '2026 peak vs current'],
+    ];
     const pages = () => snapshot?.schedule_weeks || (snapshot ? [snapshot] : []);
     const page = () => pages().find(item => item.week_start === selectedWeek) || snapshot;
     const entries = () => page()?.activities || [];
@@ -237,16 +241,94 @@
         if (limitations.length) add(notes, 'div', limitations.join(' · ')).className = 'training-estimate-limitations';
     }
 
+    const levelPages = [
+        ['Performance & recovery', [
+            ['swim', 'Swim pace', 'Per 100 m', n => timeLabel(Math.round(n), true)],
+            ['bike', 'Bike speed', 'Outdoor rides', n => `${n.toFixed(1)} km/h`],
+            ['run', 'Run pace', 'Standalone runs · per km', n => timeLabel(Math.round(n), true)],
+            ['brick', 'Run slowdown after bike', 'Pace vs comparable standalone runs', n => `${n > 0 ? '+' : ''}${n.toFixed(1)}%`],
+            ['hrv', 'Waking HRV', 'Median overnight HRV', n => `${Math.round(n)} ms`],
+            ['readiness', 'Training Readiness', 'Median waking score', n => `${Math.round(n)}/100`],
+        ]],
+        ['Physical stats', [
+            ['mass', 'Body mass', 'Recorded weigh-ins', n => `${n.toFixed(1)} kg`],
+            ['rhr', 'Resting heart rate', 'Garmin daily resting heart rate', n => `${Math.round(n)} bpm`],
+            ['vo2_run', 'Running VO₂ max', 'Garmin estimate', n => `${n.toFixed(1)} ml/kg/min`],
+            ['vo2_bike', 'Cycling VO₂ max', 'Garmin estimate', n => `${n.toFixed(1)} ml/kg/min`],
+            ['fat', 'Body fat', 'Recorded scale readings', n => `${n.toFixed(1)}%`],
+        ]],
+    ];
+
+    function renderLevel(body) {
+        const level = snapshot.training_level || {};
+        const pane = add(body, 'div');
+        pane.className = 'training-level';
+        add(pane, 'p', 'Peak before 70.3 2026 vs current').className = 'training-level-note';
+        const tabs = add(pane, 'div');
+        tabs.className = 'training-distance-tabs training-level-tabs';
+        levelPages.forEach(([name], index) => {
+            const button = add(tabs, 'button', name);
+            button.type = 'button';
+            button.setAttribute('aria-pressed', String(index === selectedLevelPage));
+            button.addEventListener('click', () => { selectedLevelPage = index; render(); });
+        });
+        const chart = add(pane, 'section');
+        chart.className = 'training-card training-level-chart';
+        const legend = add(chart, 'div');
+        legend.className = 'training-level-legend';
+        for (const [className, name] of [['peak', '2026 peak'], ['current', 'Current']]) {
+            const label = add(legend, 'span', name);
+            label.className = `training-series-${className}`;
+        }
+        add(legend, 'small', 'Scale per metric');
+        for (const [key, label, explanation, formatValue] of levelPages[selectedLevelPage][1]) {
+            const row = add(chart, 'div');
+            row.className = 'training-level-row';
+            const labels = add(row, 'div');
+            add(labels, 'strong', label);
+            const samples = key === 'brick' && (level.peak?.brick_pairs || level.current?.brick_pairs)
+                ? `Matched bricks · ${level.peak?.brick_pairs ?? 0} peak / ${level.current?.brick_pairs ?? 0} current` : explanation;
+            add(labels, 'small', samples);
+            const peak = level.peak?.metrics[key], current = level.current?.metrics[key];
+            // Signed slowdown may run faster than the control. Draw the magnitude and keep the sign in the label.
+            const scale = Math.max(1, Math.abs(peak ?? 0), Math.abs(current ?? 0)) * 1.11;
+            const series = add(row, 'div');
+            for (const [style, value, title] of [['peak', peak, 'Peak'], ['current', current, 'Current']]) {
+                const line = add(series, 'div');
+                line.className = `training-level-series training-series-${style}`;
+                const track = add(line, 'div');
+                if (value != null) {
+                    track.className = 'training-level-track';
+                    const bar = add(track, 'i');
+                    bar.style.width = `${100 * Math.abs(value) / scale}%`;
+                }
+                const reading = value == null ? 'No reading' : formatValue(value);
+                const text = add(line, 'span', reading);
+                text.setAttribute('aria-label', `${title} ${reading}`);
+            }
+        }
+        const dates = window => window && `${shortDate(window.start)}–${shortDate(window.end)}`;
+        const periods = [level.peak && `Peak ${dates(level.peak)}`, level.current && `Current ${dates(level.current)}`].filter(Boolean);
+        add(pane, 'p', periods.join(' · ') || 'Waiting for Garmin comparison data').className = 'training-level-note';
+    }
+
+    function openTrainingItem(index) {
+        selectedItem = index;
+        view = trainingLinks[index]?.[0] ?? 'detail';
+        if (view === 'level') selectedLevelPage = 0;
+    }
+
     function renderDrill(data) {
         const list = entries();
-        selectedItem = Math.max(0, Math.min(list.length, selectedItem));
-        byId('drill').classList.toggle('training-wheel-clear', view === 'estimates');
+        selectedItem = Math.max(0, Math.min(list.length + trainingLinks.length - 1, selectedItem));
+        byId('drill').classList.toggle('training-wheel-clear', view !== 'detail');
         const body = byId('drill-body');
         body.replaceChildren();
-        const item = list[selectedItem - 1];
-        byId('drill-title').textContent = view === 'estimates' ? 'Training estimates'
+        const item = list[selectedItem - trainingLinks.length];
+        byId('drill-title').textContent = view === 'estimates' ? 'Training estimates' : view === 'level' ? 'Training level'
             : view === 'detail' && item ? item.title : weekLabel(data);
         byId('drill-hint').textContent = view === 'estimates' ? 'WHEEL · Change distance   •   LEFT or GO · Back to workouts'
+            : view === 'level' ? 'WHEEL · Change page   •   LEFT or GO · Back to workouts'
             : view === 'detail' ? 'LEFT or GO · Back to workouts   •   WHEEL · Scroll'
                 : 'WHEEL · Select   •   GO · Open   •   LEFT · Week';
         if (view === 'estimates') {
@@ -254,22 +336,30 @@
             renderEstimates(body, data);
             return;
         }
+        if (view === 'level') {
+            body.scrollTop = 0;
+            renderLevel(body);
+            return;
+        }
         if (view === 'list') {
-            const estimates = add(body, 'button');
-            estimates.type = 'button';
-            estimates.className = `training-workout${selectedItem === 0 ? ' selected' : ''}`;
-            add(estimates, 'strong', 'Training estimates');
-            add(estimates, 'span', 'Sprint · Olympic · Half Ironman');
-            estimates.addEventListener('click', () => { selectedItem = 0; view = 'estimates'; render(); });
+            trainingLinks.forEach(([kind, title, subtitle], index) => {
+                const link = add(body, 'button');
+                link.type = 'button';
+                link.className = `training-workout training-workout-${kind}${selectedItem === index ? ' selected' : ''}`;
+                add(link, 'strong', title);
+                add(link, 'span', subtitle);
+                link.addEventListener('click', () => { openTrainingItem(index); render(); });
+            });
             list.forEach((entry, index) => {
                 const row = add(body, 'button');
                 row.type = 'button';
-                row.className = `training-workout${index + 1 === selectedItem ? ' selected' : ''}`;
+                const itemIndex = index + trainingLinks.length;
+                row.className = `training-workout${itemIndex === selectedItem ? ' selected' : ''}${entry.state === 'Completed' ? ' training-workout-completed' : ''}`;
                 add(row, 'strong', `${labelFor(entry.sport)} · ${entry.title}`);
-                add(row, 'span', entry.execution === undefined ? entry.state : `${entry.state} · ${entry.execution}%`);
+                add(row, 'span', entry.execution === undefined ? entry.state : `${entry.state} · ${entry.execution}%`).className = 'training-workout-state';
                 add(row, 'span', activityWhen(entry, data.timezone));
                 if (entry.weather?.reasons.length) add(row, 'small', '☂ Weather').className = 'alert';
-                row.addEventListener('click', () => { selectedItem = index + 1; view = 'detail'; render(); });
+                row.addEventListener('click', () => { openTrainingItem(itemIndex); render(); });
             });
             body.querySelector('.selected')?.scrollIntoView({block: 'nearest'});
             return;
@@ -361,15 +451,18 @@
             } else if (view === 'estimates') {
                 selectedDistance = (selectedDistance + delta + distances.length) % distances.length;
                 render();
+            } else if (view === 'level') {
+                selectedLevelPage = (selectedLevelPage + delta + levelPages.length) % levelPages.length;
+                render();
             } else {
                 byId('drill-body').scrollTop += delta * Math.max(20, (speed || 1) * 12);
             }
         },
         go() {
             if (!snapshot) return;
-            if (view === 'detail' || view === 'estimates') { back(); return; }
+            if (view !== 'overview' && view !== 'list') { back(); return; }
             if (view === 'overview') { selectedItem = 0; view = 'list'; }
-            else view = selectedItem === 0 ? 'estimates' : 'detail';
+            else openTrainingItem(selectedItem);
             render();
         },
         back,

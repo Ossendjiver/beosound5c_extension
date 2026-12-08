@@ -109,12 +109,20 @@
 .training-workout strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .training-workout span, .training-workout small { color: #a1b5c6; font-size: 12px; }
 .training-workout small.alert { color: #f7c276; }
+.training-workout-estimates { --row-accent: #f7c276; }
+.training-workout-level { --row-accent: #59d9f4; }
+.training-workout-completed { --row-accent: #b8df77; }
+.training-workout:where(.training-workout-estimates, .training-workout-level, .training-workout-completed) {
+    box-shadow: inset 3px 0 var(--row-accent);
+}
+.training-workout strong, .training-workout .training-workout-state { color: var(--row-accent, inherit); }
+.training-workout:not(.training-workout-completed) .training-workout-state { color: #a1b5c6; }
 .training-item-details { white-space: pre-wrap; line-height: 1.55; font-size: 14px; padding-top: 12px; color: #bfd1de; }
 .training-item-facts { color: #e6f2fa; line-height: 1.7; font-size: 15px; }
 .training-item-weather { color: #f7c276; padding-top: 10px; font-size: 14px; line-height: 1.5; }
 .training-drill.training-wheel-clear {
     /* The wheel covers the right-hand edge of the physical 1024×768 display. */
-    max-width: min(790px, calc(100% - clamp(46px, 11vw, 125px)));
+    max-width: min(790px, calc(100% - clamp(46px, 13vw, 145px)));
 }
 .training-estimates {
     --line: #253544;
@@ -152,6 +160,39 @@
 .training-estimate-splits strong { display: block; margin: 3px 0; font-size: clamp(12px, 2.1vw, 22px); }
 .training-estimate-splits small, .training-estimate-evidence, .training-estimate-limitations { color: #a1b5c6; font-size: clamp(9px, 1.45vw, 13px); }
 .training-estimate-limitations { color: #f7c276; }
+.training-level {
+    --line: #253544;
+    --muted: #a1b5c6;
+    display: grid;
+    gap: 7px;
+    font-variant-numeric: tabular-nums;
+}
+.training-level-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.training-level-note { color: #a1b5c6; font-size: clamp(10px, 1.5vw, 13px); }
+.training-level-chart { padding: 7px 13px; }
+.training-level-legend, .training-level-series { display: flex; align-items: center; gap: 8px; }
+.training-level-legend { color: #a1b5c6; padding: 4px 0 8px; font-size: clamp(10px, 1.5vw, 13px); gap: 16px; }
+.training-level-legend small { margin-left: auto; }
+.training-level-legend span::before { display: inline-block; content: ''; width: 24px; height: 8px; margin-right: 6px; }
+.training-level-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr);
+    align-items: center;
+    gap: 10px;
+    border-top: 1px solid #253544;
+    padding: clamp(3px, 1vh, 8px) 0;
+    min-height: clamp(35px, 7vh, 54px);
+}
+.training-level-row strong, .training-level-row small { display: block; }
+.training-level-row strong { font-size: clamp(11px, 1.65vw, 15px); }
+.training-level-row small { color: #a1b5c6; font-size: clamp(9px, 1.3vw, 12px); }
+.training-level-series { justify-content: space-between; font-size: clamp(10px, 1.4vw, 13px); }
+.training-level-series span { min-width: 8.5em; text-align: right; }
+.training-series-peak { color: #b6d4e7; }
+.training-level-track { background: #223442; flex: 1; height: 9px; border-radius: 2px; }
+.training-level-track i { display: block; height: 100%; box-sizing: border-box; border-radius: 2px; }
+.training-series-peak i, .training-level-legend .training-series-peak::before { border: 1px dashed #b6d4e7; }
+.training-series-current i, .training-level-legend .training-series-current::before { background: #59d9f4; }
 .nav-hint.training-nav > span:last-child { font-size: 0; }
 .nav-hint.training-nav > span:last-child::after { content: 'Weeks / Workouts'; font-size: 11px; }
 @media (max-width: 650px) {

@@ -14,6 +14,7 @@ from destinations import (CalendarWatch, GarminWorkouts, GoogleCalendar, SCOPE, 
                           calendar_legs, calendar_preferences, digest, google_time, private)
 from plan import Activity, DAY, SPORTS, build_plan, from_garmin, place_sessions, plan_end
 from race_estimates import EVIDENCE_DAYS, HISTORY_DAYS, refresh_estimates
+from training_level import refresh_training_level
 from strength_preview import strength_preview
 from training_status import training_history
 from training_speed import BASE, LIMITS, review_baselines, session_target
@@ -256,6 +257,18 @@ def run_sync(config, state, apply):
         except Exception as error:
             print(f"Race estimates refresh failed ({type(error).__name__}); retaining cached estimates.")
         status["race_estimates"] = estimates.get("points", [])
+        level_path = state / "training-level.json"
+        comparison = {}
+        try:
+            comparison = json.loads(level_path.read_text()) if level_path.exists() else {}
+            level = refresh_training_level(garmin, today, rows, estimates.get("readiness", {}), comparison,
+                                           config.get("training_level_race_date"))
+            if level != comparison:
+                save_state(level_path, json.dumps(level))
+            comparison = level
+        except Exception as error:
+            print(f"Training level refresh failed ({type(error).__name__}); retaining cached comparison.")
+        status["training_level"] = {field: comparison.get(field) for field in ("peak", "current")}
         save_state(training_slots, json.dumps(slots))
         save_state(state / "training-status.json", json.dumps(status))
         moves = {key: day for key, day in moves.items() if today - 7 * DAY <= day <= today}
