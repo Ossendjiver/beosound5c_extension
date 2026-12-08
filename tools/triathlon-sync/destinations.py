@@ -1,7 +1,7 @@
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
 from hashlib import sha256
-from json import dumps
+from json import dumps, loads
 import re
 from urllib.parse import quote
 
@@ -91,10 +91,49 @@ def private(event):
     return event.get("extendedProperties", {}).get("private", {})
 
 
+def calendar_brick_body(ride, run, tz):
+    bike, jog = calendar_body(ride, tz), calendar_body(run, tz)
+    props = private(bike)
+    props["brickRun"] = dumps(private(jog))
+    props["brickRideTitle"] = bike["summary"]
+    return bike | {
+        "summary": f"{ride.prefix} · Brick ({ride.minutes + run.minutes}min)",
+        "description": (f"Bike → 5 min transition → Run\n\nBike · {ride.minutes} min\n"
+                        f"{bike['description']}\n\nRun · {run.minutes} min\n{jog['description']}"),
+        "end": jog["end"],
+    }
+
+
+def calendar_legs(events, tz):
+    """Expose the two underlying sessions to plan matching and dashboard history."""
+    joined = {event["id"]: loads(private(event)["brickRun"]) for event in events
+              if private(event).get("brickRun")}
+    joined_slots = {props["slot"] for props in joined.values()}
+    legs = []
+    for event in events:
+        props = private(event)
+        run = joined.get(event["id"])
+        if not run:
+            if props["slot"] not in joined_slots:
+                legs.append(event)
+            continue
+        start, end = (google_time(event[field], tz) for field in ("start", "end"))
+        run_length = timedelta(minutes=int(run["writtenMinutes"]))
+        split = min(max(end - run_length, start + timedelta(minutes=1)), end)
+        boundary = {"dateTime": split.isoformat(), "timeZone": tz.key}
+        run_minutes = (int(run["writtenMinutes"]) - int(run["writtenBefore"])
+                       - int(run["writtenAfter"]))
+        legs.append(event | {"summary": props["brickRideTitle"], "end": boundary})
+        legs.append(event | {"summary": f"Brick ({run_minutes}min)", "start": boundary,
+                             "extendedProperties": {"private": run | {"brickParent": props["slot"]}}})
+    return legs
+
+
 def same_event(old, body, tz):
     fields = ("summary", "description", "location")
     return (all((old.get(field) or "") == body[field] for field in fields)
             and all(private(old).get(key) == value for key, value in private(body).items())
+            and bool(private(old).get("brickRun")) == bool(private(body).get("brickRun"))
             and old.get("transparency", "opaque") == body["transparency"]
             and all(("date" in old[field]) == ("date" in body[field])
                     and google_time(old[field], tz) == google_time(body[field], tz)
@@ -164,7 +203,8 @@ def apply_calendar_timing(planned, events, suppressed, now, restore_slot):
         slots[key] = replace(session, day=start.date() if moved else session.day,
                              start=start if moved else None, minutes=duration,
                              steps=fit_duration(session, duration), fixed=moved,
-                             duration_locked=resized, after="" if moved else session.after,
+                             duration_locked=resized,
+                             after=private(event).get("brickParent", "" if moved else session.after),
                              buffers=(before, after))
     return sorted(slots.values(), key=lambda s: s.day), edited
 
@@ -205,10 +245,11 @@ class CalendarWatch:
 
 
 class GoogleCalendar:
-    def __init__(self, client, calendar_id, tz):
+    def __init__(self, client, calendar_id, tz, guest=None):
         self.client = client
         self.url = f"https://www.googleapis.com/calendar/v3/calendars/{quote(calendar_id, safe='')}/events"
         self.tz = tz
+        self.guest = guest
 
     def list_events(self, **params):
         while True:
@@ -255,7 +296,9 @@ class GoogleCalendar:
 
     def reconcile(self, sessions, first, events=None, watch=None, edited=frozenset()):
         owned = {}
-        desired = {s.key for s in sessions}
+        bricks = linked_bricks(sessions)
+        brick_runs = {run.key for run in bricks.values()}
+        desired = {s.key for s in sessions} - brick_runs
         for event in self.managed() if events is None else events:
             slot = private(event)["slot"]
             day = google_time(event["start"], self.tz).astimezone(self.tz).date()
@@ -263,7 +306,10 @@ class GoogleCalendar:
                 owned.setdefault(slot, []).append(event)
 
         for session in sessions:
-            body = calendar_body(session, self.tz)
+            if session.key in brick_runs:
+                continue
+            run = bricks.get(session.key)
+            body = calendar_brick_body(session, run, self.tz) if run else calendar_body(session, self.tz)
             matches = sorted(owned.pop(session.key, []), key=lambda event: event["id"])
             if not matches:
                 identifier = self.insert(session.key, body)
@@ -276,23 +322,40 @@ class GoogleCalendar:
                 watch.published(session.key, identifier, session.day)
         self.delete((event for items in owned.values() for event in items), watch)
 
-    def patch(self, event, body):
+    def patch(self, event, body, notify=False):
         headers = {"If-Match": event["etag"]} if event.get("etag") else {}
         self.client.patch(f"{self.url}/{event['id']}", json=body, headers=headers,
-                          params={"sendUpdates": "none"}, timeout=30).raise_for_status()
+                          params={"sendUpdates": "all" if notify else "none"}, timeout=30).raise_for_status()
+
+    def guest_update(self, event):
+        guests = event.get("attendees", [])
+        if (self.guest and not any(g.get("email", "").casefold() == self.guest.casefold() for g in guests)):
+            return {"attendees": [*guests, {"email": self.guest}]}
+        return {}
 
     def update(self, event, body):
+        patch = {}
         if not same_event(event, body, self.tz):
-            self.patch(event, body)
+            patch = body.copy()
+            if private(event).get("brickRun") and not private(body).get("brickRun"):
+                patch["extendedProperties"] = {"private": private(body) | {"brickRun": None,
+                                                                          "brickRideTitle": None}}
         elif event.get("colorId") != body["colorId"]:
-            self.patch(event, {"colorId": body["colorId"]})
+            patch = {"colorId": body["colorId"]}
+        invite = self.guest_update(event)
+        moves_booking = bool(event.get("attendees")) and any(
+            field in patch and google_time(event[field], self.tz) != google_time(patch[field], self.tz)
+            for field in ("start", "end"))
+        if patch or invite:
+            self.patch(event, patch | invite, notify=bool(invite) or moves_booking)
 
     def insert(self, key, body):
         # Reuse the ID after a lost response. Advance the suffix for a deleted ID.
         for attempt in range(100):
             identifier = digest([OWNER, key, attempt])
-            response = self.client.post(self.url, json=body | {"id": identifier},
-                                        params={"sendUpdates": "none"}, timeout=30)
+            invite = self.guest_update({})
+            response = self.client.post(self.url, json=body | {"id": identifier} | invite,
+                                        params={"sendUpdates": "all" if invite else "none"}, timeout=30)
             if response.status_code != 409:
                 response.raise_for_status()
                 return identifier
@@ -315,7 +378,8 @@ class GoogleCalendar:
                 watch.forgetting(event)
             response = self.client.delete(f"{self.url}/{event['id']}",
                                           headers={"If-Match": event["etag"]} if event.get("etag") else {},
-                                          params={"sendUpdates": "none"}, timeout=30)
+                                          params={"sendUpdates": "all" if event.get("attendees") else "none"},
+                                          timeout=30)
             if response.status_code not in (404, 410):
                 response.raise_for_status()
 
@@ -383,7 +447,7 @@ def garmin_slot(description):
     return parts[1] if len(parts) == 3 and parts[0] == OWNER else None
 
 
-def garmin_bricks(sessions):
+def linked_bricks(sessions):
     rides = {session.key: session for session in sessions if session.sport == "cycling"}
     bricks = {}
     for run in sessions:
@@ -481,7 +545,7 @@ class GarminWorkouts:
                                   if day >= first or identifier in edited_ids]
                      for identifier, entries in scheduled.items()}
         keep = set()
-        bricks = garmin_bricks(sessions)
+        bricks = linked_bricks(sessions)
         brick_runs = {run.key for run in bricks.values()}
         for session in sessions:
             if session.sport == "race" or session.key in brick_runs:

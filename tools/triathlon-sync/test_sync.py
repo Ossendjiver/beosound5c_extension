@@ -4,7 +4,7 @@ from unittest.mock import Mock, call
 from zoneinfo import ZoneInfo
 
 from destinations import (CalendarWatch, GarminWorkouts, GoogleCalendar, apply_calendar_timing,
-                          calendar_body, garmin_body)
+                          calendar_body, calendar_legs, garmin_body, private)
 from plan import Activity, booking_window, build_plan, place_sessions, workout_buffers
 from sync import HERE, load_config
 from training_status import training_history, training_snapshot
@@ -257,6 +257,50 @@ class TriathlonSyncTest(unittest.TestCase):
         calendar.insert(self.club.key, body)
         calendar.client.post.assert_called_once()
         calendar.client.patch.assert_not_called()
+
+    def test_calendar_combines_brick_keeps_other_guests_and_invitations_are_idempotent(self):
+        run = next(s for s in self.sessions if s.after)
+        ride = next(s for s in self.sessions if s.key == run.after)
+        guest = "work-guest@example.invalid"
+        original_guest = {"email": "existing-guest@example.invalid", "responseStatus": "accepted"}
+        bike_event = calendar_body(ride, self.tz) | {"id": "bike", "attendees": [original_guest]}
+        run_event = calendar_body(run, self.tz) | {"id": "run"}
+        client = Mock()
+        client.delete.return_value.status_code = 204
+        calendar = GoogleCalendar(client, "primary", self.tz, guest)
+        calendar.reconcile([ride, run], self.first, [bike_event, run_event])
+
+        command = client.patch.call_args
+        body = command.kwargs["json"]
+        self.assertTrue(command.args[0].endswith("/bike"))
+        self.assertEqual(command.kwargs["params"], {"sendUpdates": "all"})
+        self.assertEqual(body["attendees"], [original_guest, {"email": guest}])
+        self.assertEqual(body["start"], bike_event["start"])
+        self.assertEqual(body["end"], run_event["end"])
+        self.assertIn("5 min transition", body["description"])
+        self.assertEqual(body["colorId"], "4")
+        client.post.assert_not_called()
+        self.assertTrue(client.delete.call_args.args[0].endswith("/run"))
+
+        merged = bike_event | body
+        self.assertEqual([private(e)["slot"] for e in calendar_legs([merged, run_event], self.tz)],
+                         [ride.key, run.key])
+        client.reset_mock()
+        calendar.reconcile([ride, run], self.first, [merged])
+        client.patch.assert_not_called()
+        client.delete.assert_not_called()
+
+        moved = merged | {
+            field: {"dateTime": (datetime.fromisoformat(merged[field]["dateTime"]) + timedelta(days=1)).isoformat()}
+            for field in ("start", "end")
+        }
+        planned, edited = apply_calendar_timing([ride, run], calendar_legs([moved], self.tz), set(),
+                                                self.now, lambda key: None)
+        placed = {s.key: s for s in place_sessions(planned, self.config, self.now, [])}
+        self.assertEqual(edited, {ride.key, run.key})
+        self.assertEqual(placed[ride.key].start, ride.start + timedelta(days=1))
+        self.assertEqual(placed[run.key].start, run.start + timedelta(days=1))
+        self.assertEqual(placed[run.key].after, ride.key)
 
     def test_garmin_retry_uses_workout_and_schedule_committed_before_timeout(self):
         client = Mock()

@@ -11,7 +11,7 @@ import sys
 from zoneinfo import ZoneInfo
 
 from destinations import (CalendarWatch, GarminWorkouts, GoogleCalendar, SCOPE, apply_calendar_timing,
-                          digest, google_time, private)
+                          calendar_legs, digest, google_time, private)
 from plan import Activity, DAY, SPORTS, build_plan, from_garmin, place_sessions, plan_end
 from training_status import training_history
 from training_speed import BASE, LIMITS, review_baselines, session_target
@@ -122,7 +122,8 @@ def connect_calendar(state, config, tz):
     if not path.is_file():
         raise RuntimeError("Run auth-google in the installed user account")
     credentials = Credentials.from_authorized_user_file(str(path), SCOPE)
-    return GoogleCalendar(AuthorizedSession(credentials), config["google_calendar_id"], tz), credentials
+    return GoogleCalendar(AuthorizedSession(credentials), config["google_calendar_id"], tz,
+                          guest=config.get("google_calendar_guest")), credentials
 
 
 def show_plan(sessions):
@@ -171,6 +172,7 @@ def run_sync(config, state, apply):
             ]}))
         planned = [s for s in build_plan(config, today, history, moves) if s.day >= first]
         events = calendar.managed()
+        legs = calendar_legs(events, tz)
         sunday_end = None
         if today.weekday() == 6:
             sunday_end = max((google_time(e["end"], tz) for e in events
@@ -188,7 +190,7 @@ def run_sync(config, state, apply):
             return next((replace(s, key=key) for s in build_plan(config, day, [])
                          if s.key == origin), None)
 
-        planned, edited = apply_calendar_timing(planned, events, suppressed, now, restore_slot)
+        planned, edited = apply_calendar_timing(planned, legs, suppressed, now, restore_slot)
         planned = [replace(s, speed_baseline=speeds["baselines"].get(s.sport)) for s in planned]
         desired_end = max([last, *(s.day for s in planned)])
         scan_end = max(scan_end, desired_end)
@@ -214,7 +216,7 @@ def run_sync(config, state, apply):
         training_slots = state / "training-week-slots.json"
         previous = json.loads(training_slots.read_text()) if training_slots.exists() else []
         forecast = daily_forecast(config, now, state / "training-forecast.json", save_state)
-        status, slots = training_history(config, now, history, events, sessions, suppressed, previous, forecast)
+        status, slots = training_history(config, now, history, legs, sessions, suppressed, previous, forecast)
         save_state(training_slots, json.dumps(slots))
         save_state(state / "training-status.json", json.dumps(status))
         moves = {key: day for key, day in moves.items() if today - 7 * DAY <= day <= today}
