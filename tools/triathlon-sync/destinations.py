@@ -10,6 +10,7 @@ from training_speed import session_target
 
 
 OWNER = "bs5c-triathlon"
+CALENDAR_COLOR = "4"  # Flamingo (Flamant rose)
 SCOPE = ["https://www.googleapis.com/auth/calendar.events"]
 PREFIX = re.compile(r"^\d{2}\.\d{2}\.(?:Swim|Bike|Run)\.\d{2}\b")
 NOTE_SUFFIX = " · BS5C"
@@ -56,7 +57,7 @@ def calendar_body(session, tz):
         })
     return {
         "summary": summary, "start": start, "end": end, "description": description,
-        "location": session.location, "transparency": "opaque",
+        "location": session.location, "transparency": "opaque", "colorId": CALENDAR_COLOR,
         "extendedProperties": {"private": properties},
     }
 
@@ -269,8 +270,7 @@ class GoogleCalendar:
             else:
                 existing, *duplicates = matches
                 identifier = existing["id"]
-                if not same_event(existing, body, self.tz):
-                    self.patch(existing, body)
+                self.update(existing, body)
                 self.delete(duplicates, watch)
             if watch and session.sport != "race":
                 watch.published(session.key, identifier, session.day)
@@ -280,6 +280,12 @@ class GoogleCalendar:
         headers = {"If-Match": event["etag"]} if event.get("etag") else {}
         self.client.patch(f"{self.url}/{event['id']}", json=body, headers=headers,
                           params={"sendUpdates": "none"}, timeout=30).raise_for_status()
+
+    def update(self, event, body):
+        if not same_event(event, body, self.tz):
+            self.patch(event, body)
+        elif event.get("colorId") != body["colorId"]:
+            self.patch(event, {"colorId": body["colorId"]})
 
     def insert(self, key, body):
         # Reuse the ID after a lost response. Advance the suffix for a deleted ID.
@@ -299,8 +305,7 @@ class GoogleCalendar:
                 continue
             if not is_owned(event) or event["extendedProperties"]["private"]["slot"] != key:
                 raise ValueError("Calendar event ID belongs to an unrelated event")
-            if not same_event(event, body, self.tz):
-                self.patch(event | {"id": identifier}, body)
+            self.update(event | {"id": identifier}, body)
             return identifier
         raise ValueError("Could not allocate a Calendar event ID")
 
