@@ -219,7 +219,8 @@
         const evidence = [estimate.garmin_run && `Garmin ${runLabel} ${timeLabel(estimate.garmin_run, true)}`,
             estimate.swim_input && `Swim ${shortDate(estimate.swim_input.last)}`,
             estimate.bike_input && `Ride ${shortDate(estimate.bike_input.last)}`].filter(Boolean);
-        if (evidence.length) add(pane, 'div', evidence.join(' · ')).className = 'training-estimate-evidence';
+        const notes = add(pane, 'div');
+        if (evidence.length) add(notes, 'div', evidence.join(' · ')).className = 'training-estimate-evidence';
         const fatigue = estimate.fatigue;
         if (fatigue && estimate.garmin_run) {
             const adjustment = [`Run +${fatigue.brick_pct}% off bike`,
@@ -228,12 +229,12 @@
             if (fatigue.recovery_pct) adjustment.push(`+${fatigue.recovery_pct}% recovery adjustment`);
             else if (fatigue.readiness != null && fatigue.readiness < 50 && fatigue.recovery_pairs < 3)
                 adjustment.push('Wider range for low recovery');
-            add(pane, 'div', adjustment.join(' · ')).className = 'training-estimate-evidence';
+            add(notes, 'div', adjustment.join(' · ')).className = 'training-estimate-evidence';
         }
         const limitations = [];
         if (estimate.bike_input?.short) limitations.push(`Longest ride used ${Math.round(estimate.bike_input.longest / 1000)} km`);
         if (estimate.swim_input?.older || estimate.bike_input?.older) limitations.push('Older training data');
-        if (limitations.length) add(pane, 'div', limitations.join(' · ')).className = 'training-estimate-limitations';
+        if (limitations.length) add(notes, 'div', limitations.join(' · ')).className = 'training-estimate-limitations';
     }
 
     function renderDrill(data) {
