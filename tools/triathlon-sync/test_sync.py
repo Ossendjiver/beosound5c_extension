@@ -309,7 +309,7 @@ class TriathlonSyncTest(unittest.TestCase):
         client.upload_workout.assert_called_once()
         body = client.upload_workout.call_args.args[0]
         self.assertEqual(body["sportType"]["sportTypeKey"], "multi_sport")
-        self.assertTrue(body["sessionTransitionsEnabled"])
+        self.assertTrue(body["isSessionTransitionEnabled"])
         self.assertEqual(body["estimatedDurationInSecs"], (ride.minutes + run.minutes) * 60)
         bike, jog = body["workoutSegments"]
         self.assertEqual([leg["segmentOrder"] for leg in (bike, jog)], [1, 2])

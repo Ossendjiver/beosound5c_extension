@@ -404,7 +404,7 @@ def garmin_brick_body(ride, run, pool_length):
         "workoutName": f"{ride.prefix} Brick ({minutes}min)",
         "description": notes,
         "sportType": {"sportTypeId": 10, "sportTypeKey": "multi_sport", "displayOrder": 5},
-        "sessionTransitionsEnabled": True,
+        "isSessionTransitionEnabled": True,
         "estimatedDurationInSecs": minutes * 60,
         "workoutSegments": [bike_leg, run_leg],
     }
