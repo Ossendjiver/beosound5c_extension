@@ -1,3 +1,4 @@
+from collections import Counter, defaultdict
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
 from hashlib import sha256
@@ -5,7 +6,7 @@ from json import dumps, loads
 import re
 from urllib.parse import quote
 
-from plan import DAY, booking_window, workout_buffers, workout_title
+from plan import DAY, booking_window, preference_key, workout_buffers, workout_title
 from training_speed import session_target
 
 
@@ -154,6 +155,51 @@ def manual_timing(event, tz):
     return (start, minutes, moved, resized, buffers) if moved or resized else None
 
 
+def calendar_preferences(events, tz, today, previous):
+    """Learn recurring day moves from distinct manually edited calendar slots."""
+    first = (today - 56 * DAY).isoformat()
+    last = (today + 42 * DAY).isoformat()
+    observed = {key: values for key, values in previous.items() if first <= key[:10] <= last}
+    for event in events:
+        props = private(event)
+        key = props["slot"].removesuffix("-reflow")
+        if not first <= key[:10] <= last or props.get("brickParent"):
+            continue
+        timing = manual_timing(event, tz)
+        if timing is None or not timing[2]:
+            continue
+        begin, _, _, resized, buffers = timing
+        active = begin + timedelta(minutes=buffers[0] if buffers else 0)
+        category = preference_key(key)
+        if not category:
+            continue
+        day = active.weekday()
+        # A legacy booking with only its length changed does not supply a new time preference.
+        if resized and day == category[0] and begin.astimezone(timezone.utc).isoformat() == props["writtenStart"]:
+            continue
+        observed[key] = [day, active.strftime("%H:%M")]
+
+    groups = defaultdict(list)
+    for key, (day, start) in sorted(observed.items()):
+        category = preference_key(key)
+        if (category == (4, "swimming") and (day != 4 or start >= "12:00")
+                or category == (0, "swimming") and day == 4
+                or category == (5, "running") and (day != 5 or start >= "12:00")):
+            continue
+        groups[category].append((day, start))
+
+    preferred = {}
+    for category, choices in groups.items():
+        ((day, count), *others) = Counter(day for day, _ in choices).most_common()
+        if count >= 2 and (not others or count > others[0][1]):
+            times = [start for weekday, start in choices if weekday == day]
+            latest = datetime.strptime(times[-1], "%H:%M")
+            nearby = sum(abs(datetime.strptime(value, "%H:%M") - latest) <= timedelta(minutes=30)
+                         for value in times)
+            preferred[category] = (day, times[-1] if nearby >= 2 else None)
+    return preferred, observed
+
+
 def fit_duration(session, minutes):
     if session.sport == "swimming" or minutes == session.minutes:
         return session.steps
@@ -196,7 +242,10 @@ def apply_calendar_timing(planned, events, suppressed, now, restore_slot):
             # active minute and as much of its original padding as will fit.
             before = min(before, (minutes - 1) // 2)
             after = min(after, minutes - 1 - before)
-        duration = (minutes - before - after if buffers is not None else minutes) if resized else session.minutes
+        if resized or (session.sport == "swimming" and moved):
+            duration = minutes - before - after if buffers is not None else minutes
+        else:
+            duration = session.minutes
         start = begin + timedelta(minutes=before) if buffers is not None else begin
         if start <= now:
             continue
@@ -261,7 +310,7 @@ class GoogleCalendar:
                 return
             params["pageToken"] = data["nextPageToken"]
 
-    def availability(self, first, last, config):
+    def availability(self, first, last, config, days_off=None):
         events = [
             event for event in self.list_events(
                 timeMin=datetime.combine(first, time.min, self.tz).isoformat(),
@@ -280,13 +329,18 @@ class GoogleCalendar:
         }
         for event in events:
             start = google_time(event["start"], self.tz)
+            end = google_time(event["end"], self.tz)
             summary = event.get("summary", "")
             for (key, day), pattern in matches.items():
                 if start.astimezone(self.tz).date() == day and pattern.search(summary):
                     existing_races.add(f"race-{key}")
-            reminder = "date" in event["start"] and summary.casefold() in reminders
+            all_day = "date" in event["start"]
+            reminder = all_day and summary.casefold() in reminders
+            if days_off is not None and all_day and (event.get("eventType") == "outOfOffice"
+                    or summary.casefold().strip() in {"day off", "annual leave", "public holiday"}):
+                days_off.update(start.date() + offset * DAY for offset in range((end - start).days))
             if event.get("transparency") != "transparent" and not exercise.search(summary) and not reminder:
-                busy.append((start, google_time(event["end"], self.tz)))
+                busy.append((start, end))
         return busy, existing_races
 
     def managed(self):

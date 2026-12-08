@@ -24,6 +24,8 @@ The title shows active workout minutes. Calendar reserves 25 minutes on either s
 
 Each contiguous bike-to-run brick is one Google Calendar booking and one Garmin Connect multisport workout. Garmin keeps the ride and run targets in their own segments with the transition enabled. The Training display still tracks each leg separately. To invite a guest to managed calendar events, set `google_calendar_guest` in the private config on the BS5C.
 
+Pool workouts and open-water pool fallbacks use 100 m steps, including warm-up and cool-down. The longer pool workout defaults to Friday morning. The planner uses repeated manual edits to the same workout slot across at least two weeks as day preferences. It preserves individually pinned bookings and checks availability before applying a preference. Long rides use weekends by default. A weekday can be considered when the calendar marks it as a day off or when it is listed in the private `long_ride_days_off` setting as an ISO date. Calendar conflicts still apply.
+
 ## Race estimates
 
 Open System → Training, press GO to open the week's workouts, then press GO on Training estimates. The wheel selects Sprint, Olympic, or Half Ironman. Each graph shows estimates through the selected week's end. The sync keeps up to 12 weeks of daily estimates in the BS5C's private state and seeds the graph from Garmin's daily Race Predictor and activities when those are available.

@@ -11,7 +11,7 @@ import sys
 from zoneinfo import ZoneInfo
 
 from destinations import (CalendarWatch, GarminWorkouts, GoogleCalendar, SCOPE, apply_calendar_timing,
-                          calendar_legs, digest, google_time, private)
+                          calendar_legs, calendar_preferences, digest, google_time, private)
 from plan import Activity, DAY, SPORTS, build_plan, from_garmin, place_sessions, plan_end
 from race_estimates import EVIDENCE_DAYS, HISTORY_DAYS, refresh_estimates
 from strength_preview import strength_preview
@@ -187,6 +187,11 @@ def run_sync(config, state, apply):
         planned = [s for s in build_plan(config, today, history, moves) if s.day >= first]
         events = calendar.managed()
         legs = calendar_legs(events, tz)
+        preferences_path = state / "calendar-preferences.json"
+        saved_preferences = json.loads(preferences_path.read_text()) if preferences_path.exists() else {}
+        preferences, observations = calendar_preferences(legs, tz, today, saved_preferences)
+        if apply and observations != saved_preferences:
+            save_state(preferences_path, json.dumps(observations))
         sunday_end = None
         if today.weekday() == 6:
             sunday_end = max((google_time(e["end"], tz) for e in events
@@ -208,9 +213,10 @@ def run_sync(config, state, apply):
         planned = [replace(s, speed_baseline=speeds["baselines"].get(s.sport)) for s in planned]
         desired_end = max([last, *(s.day for s in planned)])
         scan_end = max(scan_end, desired_end)
-        busy, existing_races = (calendar.availability(today, desired_end, config)
+        days_off = {date.fromisoformat(day) for day in config.get("long_ride_days_off", [])}
+        busy, existing_races = (calendar.availability(today, desired_end, config, days_off=days_off)
                                 if today <= desired_end else ([], set()))
-        sessions = place_sessions(planned, config, now, busy)
+        sessions = place_sessions(planned, config, now, busy, preferences, days_off)
         print(f"{len(rows)} Garmin activities read. {len(sessions)} future sessions and races. "
               f"{len(planned) - len(sessions)} sessions skipped due to calendar conflicts.")
         if config.get("strength_preview", {}).get("enabled"):

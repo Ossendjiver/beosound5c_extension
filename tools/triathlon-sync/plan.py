@@ -193,21 +193,17 @@ def training_trend(history, sport, today, races):
     return LoadTrend(1.10 if improving else 1.0, long_session, len(active_days), setback, heavy)
 
 
-def swim_steps(metres, pool, technique, easy, week):
-    lengths = max(6, round(metres / pool))
-    warm = max(2, lengths // 5)
-    cool = max(2, lengths // 6)
-    rep_lengths = max(2, round((50 if technique else min(200, 75 + 25 * week)) / pool))
-    sets = [("warmup", "distance", pool * warm, "Easy freestyle")]
-    remaining = lengths - warm - cool
-    while remaining:
-        rep = min(rep_lengths, remaining)
-        note = ("Relaxed strokes and sighting practice" if technique else
-                "Easy, even form" if easy else "Steady aerobic freestyle")
-        sets.extend((("interval", "distance", pool * rep, note),
+def swim_steps(metres, technique, easy):
+    repeats = max(3, int((metres + 50) // 100))
+    warm = max(1, repeats // 5)
+    cool = max(1, repeats // 6)
+    sets = [("warmup", "distance", 100, "Easy freestyle")] * warm
+    note = ("Relaxed strokes and sighting practice" if technique else
+            "Easy, even form" if easy else "Steady aerobic freestyle")
+    for _ in range(repeats - warm - cool):
+        sets.extend((("interval", "distance", 100, note),
                      ("recovery", "time", 20, "Rest at the wall")))
-        remaining -= rep
-    sets.append(("cooldown", "distance", pool * cool, "Easy freestyle"))
+    sets.extend([("cooldown", "distance", 100, "Easy freestyle")] * cool)
     return tuple(sets)
 
 
@@ -320,13 +316,13 @@ def build_plan(config, today, history, moves=None):
         open_water = weekday == 0 and week in OPEN_WATER_WEEKS and not reduced and label != "recovery"
         if sport == "swimming":
             easy = label != "build" or reduced
-            steps = swim_steps(value, config["pool_length_m"], weekday == 0 and not open_water, easy, week)
+            steps = swim_steps(value, weekday == 0 and not open_water, easy)
             distance = sum(amount for _, unit, amount, _ in steps if unit == "distance")
             rest = sum(amount for _, unit, amount, _ in steps if unit == "time")
             minutes = max(12, round(distance * 0.032 + rest / 60 + 5))
             notes += f" {distance} m total. "
             notes += ("Practise sighting and relaxed form." if weekday == 0 else
-                      "Build relaxed endurance with longer repeats.")
+                      "Build relaxed endurance with more 100 m repeats.")
             if open_water:
                 title = "Open water"
                 notes += (" Join a supervised session or an organised group. Practise sighting,"
@@ -394,13 +390,16 @@ def reflow_week(sessions, history, week_start, today, races, phase_args, moves):
         if matches:
             del remaining[min(matches)[1]]
 
-    pending = [s for s in remaining.values() if s.day >= today
-               and (not s.after or s.after in remaining)]
+    pending = []
+    for session in remaining.values():
+        moved = moves.get(session.key, session.day)
+        day = moved if session.day < today <= moved <= week_end else session.day
+        if day >= today and (not session.after or session.after in remaining):
+            pending.append(replace(session, day=day))
     future = [s for s in sessions if s.day > week_end or (s.sport == "race" and s.day >= today)]
     protected = {s.day for s in pending}
     missed = [s for s in remaining.values() if today - 4 * DAY <= s.day < today
-              and not s.after and "Reduced load" not in s.notes
-              and (s.key not in moves or moves[s.key] >= today)]
+              and not s.after and "Reduced load" not in s.notes and s.key not in moves]
     priority = {"Long ride": 0, "Friday pool swim": 1, "Bike race-effort intervals": 2,
                 "Run race-effort intervals": 2, "Run club": 3}
     for source in sorted(missed, key=lambda s: (priority.get(s.title, 4), -s.day.toordinal())):
@@ -422,8 +421,9 @@ def reflow_week(sessions, history, week_start, today, races, phase_args, moves):
     return sorted(pending + future, key=lambda s: s.day)
 
 
-def place_sessions(sessions, config, now, busy):
+def place_sessions(sessions, config, now, busy, preferences=None, days_off=()):
     scheduled = [s for s in sessions if s.fixed]
+    race_days = {date.fromisoformat(race["date"]) for race in config["races"].values()}
     first_fixed_booking = len(busy)
     busy.extend(booking_window(s) for s in scheduled)
     bricks = {s.after: s for s in sessions if s.after and not s.fixed}
@@ -446,10 +446,15 @@ def place_sessions(sessions, config, now, busy):
                 busy[booking_index] = booking_window(ride_only)
                 busy.append((begin, end))
 
-    def place(session, day, brick):
+    def place(session, day, brick, preferred_time=None, learned=False):
         weekday = day.weekday()
+        if session.title == "Long ride" and weekday < 5 and day not in days_off:
+            return False
         default_times = config["weekend_times"] if weekday >= 5 else config["weekday_times"]
-        times = config["morning_sessions"].get(str(weekday), default_times)
+        times = (default_times if session.title == "Long ride"
+                 else config["morning_sessions"].get(str(weekday), default_times))
+        if preferred_time is not None:
+            times = [preferred_time, *(t for t in times if t != preferred_time)]
         options = [datetime.combine(day, time.fromisoformat(t), now.tzinfo) for t in times]
         options = [t for t in options if t > now]
         # Prefer a contiguous booking for the ride and transition run. If the
@@ -467,8 +472,10 @@ def place_sessions(sessions, config, now, busy):
                     _, end = booking_window(transition)
                 if begin < now or any(begin < finish and end > start for start, finish in busy):
                     continue
-                notes = session.notes if day == session.day else (
-                    f"{session.notes} Moved from {session.day:%a %d %b} for a calendar conflict.")
+                notes = session.notes
+                if day != session.day:
+                    reason = "based on your calendar edits" if learned else "for a calendar conflict"
+                    notes += f" Moved from {session.day:%a %d %b} {reason}."
                 scheduled.append(replace(block, notes=notes))
                 busy.append((begin, end))
                 if companion:
@@ -481,20 +488,37 @@ def place_sessions(sessions, config, now, busy):
             continue
         if session.sport == "race":
             scheduled.append(session)
-        elif not place(session, session.day, bricks.get(session.key)) and session.title == "Long ride":
+            continue
+        brick = bricks.get(session.key)
+        start_day = session.day - session.day.weekday() * DAY
+        preference = preferences and preferences.get(preference_key(session.key))
+        if preference:
+            weekday, time_hint = preference
+            preferred_day = start_day + weekday * DAY
+            if (preferred_day >= now.date() and preferred_day not in race_days
+                    and place(session, preferred_day, brick, time_hint, learned=True)):
+                continue
+        if not place(session, session.day, brick) and session.title == "Long ride":
             displaced.append(session)
 
-    race_days = [date.fromisoformat(race["date"]) for race in config["races"].values()]
     occupied_days = {s.day for s in scheduled}
     for session in displaced:
-        # Thursday is normally light, and keeps the weekend anchors in place.
-        if session.day.weekday() != 6:
-            continue
-        for offset in (3, 4):
-            alternative = session.day - offset * DAY
-            if (alternative > now.date() and alternative not in occupied_days
+        start_day = session.day - session.day.weekday() * DAY
+        # Try the other weekend day first. An explicitly free weekday is a fallback.
+        for weekday in (6, 5, 3, 2, 4, 1, 0):
+            alternative = start_day + weekday * DAY
+            if (alternative > now.date() and alternative != session.day
+                    and (weekday >= 5 or alternative in days_off and alternative not in occupied_days)
                     and all(abs((alternative - race).days) > 2 for race in race_days)
                     and place(session, alternative, bricks.get(session.key))):
                 occupied_days.add(alternative)
                 break
     return sorted(scheduled, key=lambda s: (s.day, s.start or now))
+
+
+def preference_key(slot):
+    try:
+        day = date.fromisoformat(slot[:10])
+    except ValueError:
+        return None
+    return (day.weekday(), slot.removesuffix("-reflow")[11:])

@@ -4,7 +4,7 @@ from unittest.mock import Mock, call
 from zoneinfo import ZoneInfo
 
 from destinations import (CalendarWatch, GarminWorkouts, GoogleCalendar, apply_calendar_timing,
-                          calendar_body, calendar_legs, garmin_body, private)
+                          calendar_body, calendar_legs, calendar_preferences, garmin_body, private)
 from plan import Activity, booking_window, build_plan, place_sessions, workout_buffers
 from sync import HERE, load_config
 from training_status import training_history, training_snapshot
@@ -75,15 +75,56 @@ class TriathlonSyncTest(unittest.TestCase):
         ride = next(s for s in self.sessions if s.key == brick.after)
         self.assertEqual(brick.start, ride.start + timedelta(minutes=ride.minutes + 5))
 
-    def test_blocked_weekend_long_ride_and_brick_move_around_midweek_quality(self):
+    def test_long_ride_and_brick_try_other_weekend_day_then_explicit_day_off(self):
         brick = next(s for s in self.sessions if s.title == "Brick run")
         ride = next(s for s in self.sessions if s.key == brick.after)
         begin = ride.start.replace(hour=0, minute=0)
         revised = place_sessions(self.plan, self.config, self.now, [(begin, begin + timedelta(days=1))])
         matched = {s.key: s for s in revised}
-        self.assertEqual(matched[ride.key].day, ride.day - timedelta(days=4))
+        self.assertEqual(matched[ride.key].day, ride.day - timedelta(days=1))
         self.assertEqual(matched[brick.key].start,
                          matched[ride.key].start + timedelta(minutes=ride.minutes + 5))
+        weekend = (begin - timedelta(days=1), begin + timedelta(days=1))
+        weekday_off = ride.day - timedelta(days=4)
+        skipped = place_sessions(self.plan, self.config, self.now, [weekend])
+        self.assertNotIn(ride.key, {s.key for s in skipped})
+        revised = place_sessions(self.plan, self.config, self.now, [weekend], days_off={weekday_off})
+        self.assertEqual(next(s.day for s in revised if s.key == ride.key), weekday_off)
+
+    def test_swims_and_open_water_fallbacks_use_100_m_steps(self):
+        swims = [session for session in self.plan if session.sport == "swimming"]
+        self.assertTrue(any(session.open_water for session in swims))
+        for session in swims:
+            distances = [amount for _, unit, amount, _ in session.steps if unit == "distance"]
+            self.assertEqual(set(distances), {100})
+            self.assertIn(f"{sum(distances)} m total", session.notes)
+        garmin = garmin_body(self.swim, 25)
+        steps = garmin["workoutSegments"][0]["workoutSteps"]
+        self.assertEqual({step["endConditionValue"] for step in steps
+                          if step["endCondition"]["conditionTypeKey"] == "distance"}, {100})
+
+    def test_learns_repeated_manual_day_and_keeps_friday_anchor(self):
+        shorter = [s for s in self.sessions if s.title == "Pool technique"][:3]
+
+        def moved(session, days):
+            event = calendar_body(session, self.tz)
+            for field in ("start", "end"):
+                value = datetime.fromisoformat(event[field]["dateTime"])
+                event[field]["dateTime"] = (value + timedelta(days=days, hours=1)).isoformat()
+            return event
+
+        edits = [moved(shorter[0], 2), moved(self.swim, -2)]
+        hints, observed = calendar_preferences(edits, self.tz, self.first, {})
+        self.assertEqual(hints, {})
+        hints, _ = calendar_preferences([moved(shorter[1], 2)], self.tz, self.first, observed)
+        self.assertEqual(hints, {(0, "swimming"): (2, "07:30")})
+        out = place_sessions(self.plan, self.config, self.now, [], hints)
+        learned = next(s for s in out if s.key == shorter[2].key)
+        self.assertEqual((learned.day.weekday(), learned.start.strftime("%H:%M")), (2, "07:30"))
+        self.assertEqual(next(s for s in out if s.key == self.swim.key).day.weekday(), 4)
+        primary_day = date.fromisoformat(shorter[2].key[:10])
+        revised = build_plan(self.config, primary_day + timedelta(days=1), [], {learned.key: learned.day})
+        self.assertEqual(next(s.day for s in revised if s.key == learned.key), learned.day)
 
     def test_prefix_counts_each_discipline_and_lead_in_separately(self):
         prefixes = {s.prefix for s in self.sessions if s.sport != "race"}
