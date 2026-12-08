@@ -98,7 +98,8 @@ class TriathlonSyncTest(unittest.TestCase):
             distances = [amount for _, unit, amount, _ in session.steps if unit == "distance"]
             self.assertEqual(set(distances), {100})
             self.assertIn(f"{sum(distances)} m total", session.notes)
-        garmin = garmin_body(self.swim, 25)
+        garmin = garmin_body(self.swim, self.config["pool_length_m"])
+        self.assertEqual(garmin["poolLength"], 50)
         steps = garmin["workoutSegments"][0]["workoutSteps"]
         self.assertEqual({step["endConditionValue"] for step in steps
                           if step["endCondition"]["conditionTypeKey"] == "distance"}, {100})
@@ -346,7 +347,8 @@ class TriathlonSyncTest(unittest.TestCase):
     def test_garmin_retry_uses_workout_and_schedule_committed_before_timeout(self):
         client = Mock()
         connector = GarminWorkouts(client)
-        body = garmin_body(self.swim, self.config["pool_length_m"])
+        pool_length = self.config["pool_length_m"]
+        body = garmin_body(self.swim, pool_length)
         steps = body["workoutSegments"][0]["workoutSteps"]
         self.assertEqual(body["poolLengthUnit"], {"unitKey": "meter"})
         self.assertEqual(steps[0]["preferredEndConditionUnit"], {"unitKey": "meter"})
@@ -359,8 +361,8 @@ class TriathlonSyncTest(unittest.TestCase):
         client.upload_workout.return_value = {"workoutId": 1}
         client.schedule_workout.side_effect = TimeoutError
         with self.assertRaises(TimeoutError):
-            connector.reconcile([self.swim], self.first, self.swim.day, 25)
-        connector.reconcile([self.swim], self.first, self.swim.day, 25)
+            connector.reconcile([self.swim], self.first, self.swim.day, pool_length)
+        connector.reconcile([self.swim], self.first, self.swim.day, pool_length)
         client.upload_workout.assert_called_once()
         client.schedule_workout.assert_called_once()
         client.update_workout.assert_not_called()

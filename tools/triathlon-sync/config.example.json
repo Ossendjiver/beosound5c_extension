@@ -2,7 +2,7 @@
   "start": "2026-12-07",
   "timezone": "Australia/Melbourne",
   "google_calendar_id": "primary",
-  "pool_length_m": 25,
+  "pool_length_m": 50,
   "training_speeds": {"swimming": 115, "running": 290, "cycling": 27},
   "strength_preview": {
     "enabled": false,
