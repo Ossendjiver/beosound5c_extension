@@ -69,3 +69,17 @@ journalctl --user-unit=bs5c-triathlon.service -n 30
 ```
 
 Account sessions live in `~/.local/state/bs5c-triathlon/`. Configuration lives in `~/.config/bs5c-triathlon/config.json`. To pause automatic updates, run `systemctl --user disable --now bs5c-triathlon.timer`. For an offline preview, run `python sync.py preview --as-of 2026-12-07` in this source directory.
+
+## Home Assistant summary
+
+On a BS5C already connected to Home Assistant's MQTT broker, install the optional publisher under the same account that runs the triathlon sync. It uses the system Python's `paho-mqtt` package and the BS5C's existing MQTT settings.
+
+```sh
+sudo install -D -m 644 training_ha.py /usr/local/lib/beosound5c/training_ha.py
+sudo install -m 644 bs5c-training-ha@.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start "bs5c-training-ha@$USER.service"
+sudo systemctl enable --now "bs5c-training-ha@$USER.timer"
+```
+
+Add [the HomeMedia Markdown card](homemedia-training-card.yaml) in Home Assistant once MQTT discovers `sensor.bs5c_training_summary`. The publisher checks the local snapshot every ten minutes, publishes weekly totals and upcoming sessions, and reports the sensor unavailable if the snapshot is older than three hours.

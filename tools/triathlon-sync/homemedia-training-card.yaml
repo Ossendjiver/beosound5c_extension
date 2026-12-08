@@ -1,0 +1,32 @@
+type: markdown
+title: Triathlon training
+entity_id:
+  - sensor.bs5c_training_summary
+grid_options:
+  columns: full
+content: |
+  {% set entity = 'sensor.bs5c_training_summary' -%}
+  {% if has_value(entity) -%}
+  {% set a = states[entity].attributes -%}
+  {% set completed = states(entity) | int(0) -%}
+  {% set required = a.get('required', 0) -%}
+  **{{ completed }} / {{ required }} workouts** · Week {{ a.get('week_number', '—') }}
+
+  {{ a.get('active_minutes', 0) }} / {{ a.get('planned_minutes', 0) }} active min{% if a.get('execution') is not none %} · {{ a.execution }}% execution{% endif %}
+
+  {% for sport in a.get('sports', []) -%}
+  {{ {'swimming': 'Swim', 'cycling': 'Bike', 'running': 'Run'}.get(sport.sport, sport.sport | title) }} {{ sport.completed }}/{{ sport.required }}{{ ' · ' if not loop.last else '' }}
+  {%- endfor %}
+
+  {% set workout = a.get('next_workout') -%}
+  {% if workout and as_timestamp(workout.start, 0) > as_timestamp(now()) -%}
+  **Next** · {{ workout.sport | replace('swimming', 'Swim') | replace('cycling', 'Bike') | replace('running', 'Run') }} · {{ workout.title }} · {{ as_timestamp(workout.start) | timestamp_custom('%a %H:%M') }}
+
+  {% endif -%}
+  {% set race = a.get('next_race') -%}
+  {% if race -%}
+  **Race** · {{ race.title }} · {{ 'today' if race.days == 0 else race.days ~ ' days' }}
+  {% endif -%}
+  {% else -%}
+  Waiting for a fresh training summary from the BS5C.
+  {% endif %}

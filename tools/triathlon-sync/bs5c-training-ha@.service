@@ -1,0 +1,13 @@
+[Unit]
+Description=Publish BS5C training summary to Home Assistant (%I)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=%I
+EnvironmentFile=-/etc/beosound5c/secrets.env
+ExecStart=/usr/bin/python3 /usr/local/lib/beosound5c/training_ha.py
+TimeoutStartSec=30
+NoNewPrivileges=true
+UMask=0077

@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh the Home Assistant BS5C training summary (%I)
+
+[Timer]
+OnCalendar=*:0/10
+Persistent=true
+
+[Install]
+WantedBy=timers.target
