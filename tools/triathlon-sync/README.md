@@ -103,3 +103,5 @@ sudo systemctl enable --now "bs5c-training-ha@$USER.timer"
 ```
 
 Add [the HomeMedia Markdown card](homemedia-training-card.yaml) in Home Assistant once MQTT discovers `sensor.bs5c_training_summary`. The publisher checks the local snapshot every ten minutes, publishes weekly totals and upcoming sessions, and reports the sensor unavailable if the snapshot is older than three hours.
+
+The same publisher discovers `sensor.bs5c_training_graphs` for the HomeMedia Training subview. It sends the four-week activity totals, a compact current-week workout list, race estimate trends and splits, and the recorded Training level comparisons. The HomeMedia repository holds the Lovelace card and dashboard fragment. The publisher selects only the fields used by the graphs.
