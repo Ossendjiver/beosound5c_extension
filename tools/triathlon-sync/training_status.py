@@ -1,6 +1,6 @@
 """Build the device dashboard from scheduled sessions and Garmin summaries."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import re
 from statistics import mean
 
@@ -54,6 +54,42 @@ def _matches(slots, history, first, today):
             used.add(index)
             matched[key] = (min(1, ratio), activities[index])
     return matched, [a for index, a in enumerate(activities) if index not in used]
+
+
+def planned_overload(client, now, history, previous, settings):
+    """Gate short-term reductions on a matched overrun and post-session recovery."""
+    today = now.date()
+    first = today - DAY
+    slots = {slot["key"]: slot for slot in previous
+             if first <= date.fromisoformat(slot["day"]) <= today}
+    matched, _ = _matches(slots, history, first, today)
+    multiple = 1 + settings.get("over_plan_percent", 20) / 100
+    overruns = []
+    for key, (_, activity) in matched.items():
+        slot = slots[key]
+        actual, planned = activity.active_minutes, _planned_active(slot)
+        if activity.sport == "swimming" and slot["distance"] and activity.distance:
+            actual, planned = activity.distance, slot["distance"]
+        if planned > 0 and actual >= planned * multiple and activity.start:
+            overruns.append(datetime.fromisoformat(activity.start).replace(tzinfo=now.tzinfo)
+                            + timedelta(minutes=activity.minutes))
+    if not overruns:
+        return False
+    samples = []
+    try:
+        for day in (first, today):
+            for row in client.get_training_readiness(day.isoformat()) or []:
+                if isinstance(row.get("recoveryTime"), (int, float)) and row.get("timestampLocal"):
+                    measured = datetime.fromisoformat(row["timestampLocal"]).replace(tzinfo=now.tzinfo)
+                    if max(overruns) <= measured <= now:
+                        samples.append((measured, row["recoveryTime"]))
+    except Exception as error:
+        print(f"Garmin recovery time unavailable ({type(error).__name__}).")
+    if not samples:
+        return False
+    measured, minutes = max(samples)
+    remaining = minutes - (now - measured).total_seconds() / 60
+    return remaining >= settings.get("high_recovery_hours", 24) * 60
 
 
 def training_snapshot(config, now, history, events, sessions, suppressed, previous,

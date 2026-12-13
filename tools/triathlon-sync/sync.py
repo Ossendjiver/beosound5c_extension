@@ -16,8 +16,8 @@ from plan import Activity, DAY, SPORTS, build_plan, from_garmin, place_sessions,
 from race_estimates import EVIDENCE_DAYS, HISTORY_DAYS, refresh_estimates
 from training_level import refresh_training_level
 from strength_preview import strength_preview
-from training_status import training_history
-from training_speed import BASE, LIMITS, review_baselines, session_target
+from training_status import planned_overload, training_history
+from training_speed import BASE, GOALS, LIMITS, pace_string, review_baselines, session_target
 from training_weather import daily_forecast
 
 
@@ -26,15 +26,32 @@ STATE = Path.home() / ".local" / "state" / "bs5c-triathlon"
 CONFIG = Path.home() / ".config" / "bs5c-triathlon" / "config.json"
 
 
-def load_config(path):
-    config = json.loads(path.read_text(encoding="utf-8-sig"))
+SETTINGS = ("training_goals", "load_adjustment", "training_speeds", "pool_length_m",
+            "recovery_days", "races", "weekday_times", "weekend_times", "morning_sessions")
+LOAD_DEFAULTS = {"over_plan_percent": 20, "high_recovery_hours": 24}
+
+
+def validate_config(config):
     start = date.fromisoformat(config["start"])
-    race_a = date.fromisoformat(config["races"]["A"]["date"])
-    race_b = date.fromisoformat(config["races"]["B"]["date"])
-    if not start < race_b < race_a:
-        raise ValueError("Dates must be ordered plan start, Race B, Race A")
-    if "H" in config["races"] and date.fromisoformat(config["races"]["H"]["date"]) <= race_a:
-        raise ValueError("The half-distance race must follow Race A")
+    dates = {}
+    for key, race in config["races"].items():
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,31}", key):
+            raise ValueError("Invalid race ID")
+        dates[key] = date.fromisoformat(race["date"])
+        if dates[key] <= start or not race["name"].strip() or not isinstance(race["location"], str):
+            raise ValueError("Each race needs a name, location field and date after plan start")
+        if not race["calendar_match"]:
+            raise ValueError("Each race needs calendar matching text")
+        re.compile(race["calendar_match"])
+    ranked = [dates[key] for key in ("B", "A", "H") if key in dates]
+    if len(set(dates.values())) != len(dates) or ranked != sorted(ranked):
+        raise ValueError("Race dates must be distinct, with B before A before 70.3")
+    for sport, target in config.get("training_goals", {}).items():
+        if sport not in GOALS or type(target) not in (int, float) or not LIMITS[sport][0] <= target <= LIMITS[sport][1]:
+            raise ValueError(f"Invalid goal for {sport}")
+    for name, value in config.get("load_adjustment", {}).items():
+        if name not in LOAD_DEFAULTS or type(value) is not int or not 1 <= value <= 168:
+            raise ValueError(f"Invalid overload setting: {name}")
     if not 0 <= config["recovery_days"] <= 30:
         raise ValueError("Recovery days must be between 0 and 30")
     if not 15 <= config["pool_length_m"] <= 100:
@@ -66,6 +83,22 @@ def load_config(path):
         if any(time.fromisoformat(value).tzinfo for value in gym.get(key, [])):
             raise ValueError(f"Strength preview {key} must use local times without offsets")
     return config
+
+
+def load_config(path):
+    return validate_config(json.loads(path.read_text(encoding="utf-8-sig")))
+
+
+def browser_settings(path, update=None):
+    config = load_config(path)
+    if update is not None:
+        if set(update) != set(SETTINGS):
+            raise ValueError("Settings are incomplete")
+        config = validate_config(config | update)
+        save_state(path, json.dumps(config, indent=2) + "\n")
+    defaults = {"training_goals": GOALS, "load_adjustment": LOAD_DEFAULTS, "training_speeds": BASE}
+    return {key: defaults[key] | config.get(key, {}) if key in defaults else config[key]
+            for key in SETTINGS}
 
 
 @contextmanager
@@ -185,7 +218,10 @@ def run_sync(config, state, apply):
             save_state(archive_path, json.dumps({"through": today.isoformat(), "activities": [
                 asdict(a) | {"day": a.day.isoformat()} for a in history
             ]}))
-        planned = [s for s in build_plan(config, today, history, moves) if s.day >= first]
+        training_slots = state / "training-week-slots.json"
+        previous = json.loads(training_slots.read_text()) if training_slots.exists() else []
+        overload = planned_overload(garmin, now, history, previous, config.get("load_adjustment", {}))
+        planned = [s for s in build_plan(config, today, history, moves, overload=overload) if s.day >= first]
         events = calendar.managed()
         legs = calendar_legs(events, tz)
         preferences_path = state / "calendar-preferences.json"
@@ -211,7 +247,14 @@ def run_sync(config, state, apply):
                          if s.key == origin), None)
 
         planned, edited = apply_calendar_timing(planned, legs, suppressed, now, restore_slot)
-        planned = [replace(s, speed_baseline=speeds["baselines"].get(s.sport)) for s in planned]
+        goals = GOALS | config.get("training_goals", {})
+        planned = [replace(s, speed_baseline=speeds["baselines"].get(s.sport),
+                           goal_speed=goals.get(s.sport),
+                           notes=s.notes + (f" Steady pool goal: {pace_string(goals['swimming'])}/100 m."
+                                            if s.sport == "swimming" and not s.open_water else
+                                            f" Steady goal over 15–25 km: {pace_string(goals['running'])}/km."
+                                            if s.sport == "running" else ""))
+                   for s in planned]
         desired_end = max([last, *(s.day for s in planned)])
         scan_end = max(scan_end, desired_end)
         days_off = {date.fromisoformat(day) for day in config.get("long_ride_days_off", [])}
@@ -245,8 +288,6 @@ def run_sync(config, state, apply):
             GarminWorkouts(garmin).reconcile(sessions, first, scan_end, config["pool_length_m"], edited)
             save_state(horizon_file, desired_end.isoformat())
         calendar.reconcile([s for s in sessions if s.key not in existing_races], first, events, watch, edited)
-        training_slots = state / "training-week-slots.json"
-        previous = json.loads(training_slots.read_text()) if training_slots.exists() else []
         forecast = daily_forecast(config, now, state / "training-forecast.json", save_state)
         status, slots = training_history(config, now, history, legs, sessions, suppressed, previous, forecast)
         try:
@@ -294,12 +335,17 @@ def main():
     sync = commands.add_parser("sync", help="Read both accounts and preview or apply future changes")
     sync.add_argument("--apply", action="store_true")
     commands.add_parser("auth-garmin")
+    settings = commands.add_parser("settings", help="Read or save editable browser settings")
+    settings.add_argument("--write", action="store_true")
     google = commands.add_parser("auth-google")
     google.add_argument("client_secret", type=Path)
     google.add_argument("--port", type=int, default=18765)
     args = parser.parse_args()
 
     os.umask(0o077)
+    if args.command == "settings" and not args.write:
+        print(json.dumps(browser_settings(args.config)))
+        return
     if args.command == "preview":
         config = load_config(args.config if args.config != CONFIG or CONFIG.exists()
                              else HERE / "config.example.json")
@@ -313,7 +359,9 @@ def main():
         return
 
     with exclusive_state(args.state):
-        if args.command == "auth-garmin":
+        if args.command == "settings":
+            print(json.dumps(browser_settings(args.config, json.load(sys.stdin))))
+        elif args.command == "auth-garmin":
             authorize_garmin(args.state)
         elif args.command == "auth-google":
             authorize_google(args.state, args.client_secret, args.port)

@@ -54,6 +54,10 @@ The first successful hourly sync each Melbourne day refreshes the weather using 
 
 The starting speed references are 1:55/100 m for swimming, 4:50/km for running and 27 km/h for cycling. Calendar, Garmin and the Training details show ranges appropriate to the prescribed step. Pool rests have no pace target. The optional `training_speeds` config sets the initial values in seconds per 100 m, seconds per km and km/h. The connector reviews the Monday–Sunday training week once, after 3 pm Melbourne time and after Sunday's last scheduled workout. Each sport needs eligible sessions on two distinct days before its reference changes. Race days and incompatible routes or modes are excluded, and changes are capped at 2 sec/100 m, 5 sec/km and 0.5 km/h per review.
 
+Open `http://localhost/softarc/training-settings.html` on the BS5C. For a browser on another computer, forward a local port to the BS5C over SSH with `ssh -N -L 8780:127.0.0.1:80 thomas@<bs5c-host>` and open `http://localhost:8780/softarc/training-settings.html`. Settings saves apply on the next hourly sync. The default goals are a steady 1:40/100 m pool pace, 33 km/h at 70.3 bike effort, and a steady 4:20/km over 15–25 km. The easy-work targets are calibrated separately.
+
+An automatic short-term reduction requires a completed session at least 20% above its matched planned active time (or planned distance for swims) and at least 24 hours of remaining Garmin recovery time measured after that session. The browser settings control both thresholds. Race tapers, scheduled post-race recovery and explicit setbacks still follow the plan.
+
 Training references are Dermott Hayes’s 12-week *Conquer Your First 70.3!* (April 2020) and eight-week *Middle Prep in 8 Weeks!* (July 2017).
 
 ## Install on the BS5C

@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Training settings · BS5C</title>
+<style>
+  :root { color-scheme: dark; background: #08121f; color: #e1edf8; font: 16px system-ui, sans-serif; }
+  body { max-width: 54rem; margin: auto; padding: 2rem 1rem 4rem; }
+  h1, h2 { margin: 0 0 .8rem; }
+  h2 { font-size: 1.15rem; }
+  p { color: #a7c2dc; }
+  section { background: #10243a; border: 1px solid #2b4e6d; border-radius: .75rem; padding: 1rem; margin: 1rem 0; }
+  .grid, .race-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .85rem; }
+  label { display: grid; gap: .3rem; font-size: .9rem; }
+  input, select, button { font: inherit; padding: .55rem; border-radius: .4rem; border: 1px solid #467193; background: #08192b; color: inherit; }
+  button { cursor: pointer; }
+  button[type=submit] { background: #175582; }
+  button:disabled { opacity: .55; }
+  fieldset { border: 1px solid #2b4e6d; border-radius: .5rem; margin: 0 0 .8rem; }
+  fieldset button { margin-top: .6rem; }
+  a { color: #60d9f4; }
+  #status { margin-left: .7rem; }
+</style>
+<main>
+  <a href="system.html">← System</a>
+  <h1>Training settings</h1>
+  <form id="settings">
+    <section>
+      <h2>Performance goals</h2>
+      <div class="grid">
+        <label>Steady pool pace (mm:ss / 100 m)<input name="goal-swimming" required></label>
+        <label>70.3 bike race effort (km/h)<input name="goal-cycling" type="number" min="12" max="45" step=".1" required></label>
+        <label>Steady run over 15–25 km (mm:ss / km)<input name="goal-running" required></label>
+      </div>
+    </section>
+    <section>
+      <h2>Load and scheduling</h2>
+      <p>The planner reduces near-term load when both thresholds are met.</p>
+      <div class="grid">
+        <label>Above planned workout (%)<input name="over_plan_percent" type="number" min="1" max="168" required></label>
+        <label>High Garmin recovery time (hours)<input name="high_recovery_hours" type="number" min="1" max="168" required></label>
+        <label>Pool length (m)<input name="pool_length_m" type="number" min="15" max="100" required></label>
+        <label>Post-A-race plan days<input name="recovery_days" type="number" min="0" max="30" required></label>
+        <label>Weekday times (HH:MM, comma-separated)<input name="weekday_times" required></label>
+        <label>Weekend times (HH:MM, comma-separated)<input name="weekend_times" required></label>
+        <label>Friday swim times<input name="friday" required></label>
+        <label>Saturday run club times<input name="saturday" required></label>
+      </div>
+    </section>
+    <section>
+      <h2>Training speed references</h2>
+      <p>Changing a reference resets that sport’s baseline. Garmin performance adjusts it weekly.</p>
+      <div class="grid">
+        <label>Swim (mm:ss / 100 m)<input name="base-swimming" required></label>
+        <label>Bike (km/h)<input name="base-cycling" type="number" min="12" max="45" step=".1" required></label>
+        <label>Run (mm:ss / km)<input name="base-running" required></label>
+      </div>
+    </section>
+    <section>
+      <h2>Race calendar</h2>
+      <div id="races"></div>
+      <button type="button" id="add">Add race</button>
+    </section>
+    <button type="submit" disabled>Save settings</button><span id="status" role="status" aria-live="polite">Loading…</span>
+  </form>
+</main>
+<template id="race">
+  <fieldset>
+    <legend>Race</legend>
+    <div class="race-fields">
+      <label>Name<input data-field="name" required></label>
+      <label>Date<input data-field="date" type="date" required></label>
+      <label>Location<input data-field="location"></label>
+      <label>Plan role<select data-role><option value="">Additional race</option><option value="B">Race B</option><option value="A">Race A</option><option value="H">70.3 target</option></select></label>
+    </div>
+    <button type="button" data-remove>Remove race</button>
+  </fieldset>
+</template>
+<script src="training-settings.js" defer></script>

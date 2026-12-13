@@ -8,8 +8,10 @@ JS, CSS, etc.).  This is appropriate for a local kiosk app.
 """
 
 import http.server
+import json
 from ipaddress import ip_address
 from pathlib import Path
+import subprocess
 import sys
 import urllib.request
 import urllib.error
@@ -69,14 +71,60 @@ def _proxy_to_input(handler, method: str) -> bool:
 
 
 class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
-    def _training_status(self, head=False):
+    def _training_local(self):
         host = self.headers.get('Host', '').lower()
         host_name = host.split(']:', 1)[0] + ']' if host.startswith('[') and ']:' in host else host
         if not host_name.startswith('['):
             host_name = host_name.split(':', 1)[0]
-        if (not ip_address(self.client_address[0]).is_loopback
-                or host_name not in ('localhost', '127.0.0.1', '[::1]')
-                or self.headers.get('Sec-Fetch-Site') == 'cross-site'):
+        return (ip_address(self.client_address[0]).is_loopback
+                and host_name in ('localhost', '127.0.0.1', '[::1]')
+                and self.headers.get('Sec-Fetch-Site') != 'cross-site')
+
+    def _training_settings(self, write=False):
+        if not self._training_local():
+            self.send_error(403, 'Open training settings on the BS5C or through an SSH tunnel')
+            return
+        script = Path.home() / '.local/share/bs5c-triathlon'
+        command = [str(script / 'venv/bin/python'), str(script / 'sync.py'), 'settings']
+        payload = None
+        if write:
+            origin = urlsplit(self.headers.get('Origin', ''))
+            if origin.scheme != 'http' or origin.netloc != self.headers.get('Host'):
+                self.send_error(403, 'Training settings need a same-origin browser request')
+                return
+            length = self.headers.get('Content-Length', '')
+            if (self.headers.get_content_type() != 'application/json' or not length.isdecimal()
+                    or not 0 < int(length) <= 32768):
+                self.send_error(400, 'Expected a JSON settings document')
+                return
+            command.append('--write')
+            payload = self.rfile.read(int(length))
+        try:
+            result = subprocess.run(command, input=payload, capture_output=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            self.send_error(503, 'Training settings service unavailable')
+            return
+        if result.returncode:
+            detail = result.stderr.decode(errors='replace').strip()
+            if detail.startswith('Triathlon sync failed (BlockingIOError)'):
+                code, message = 409, 'Training sync is busy. Try saving again shortly.'
+            elif write:
+                code, message = 400, detail.partition(': ')[2] or 'Check the settings values'
+            else:
+                code, message = 503, 'Training settings are unavailable'
+        else:
+            code, message = 200, None
+        body = json.dumps({'error': message}).encode() if message else result.stdout
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _training_status(self, head=False):
+        if not self._training_local():
             self.send_error(403, 'Training data is available on the BS5C display')
             return
         path = Path.home() / '.local/state/bs5c-triathlon/training-status.json'
@@ -107,6 +155,9 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        if urlsplit(self.path).path == '/training-settings.json':
+            self._training_settings()
+            return
         if urlsplit(self.path).path == '/training-status.json':
             self._training_status()
             return
@@ -127,6 +178,9 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
         super().do_HEAD()
 
     def do_POST(self):
+        if urlsplit(self.path).path == '/training-settings.json':
+            self._training_settings(write=True)
+            return
         if _proxy_to_input(self, 'POST'):
             return
         self.send_response(404)

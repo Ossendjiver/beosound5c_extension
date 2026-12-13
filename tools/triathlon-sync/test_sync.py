@@ -45,7 +45,7 @@ class TriathlonSyncTest(unittest.TestCase):
         after_gain = next(s for s in build_plan(self.config, self.first, improving) if s.sport == "cycling")
         after_gap = next(s for s in build_plan(self.config, self.first, earlier) if s.sport == "cycling")
         self.assertGreater(after_gain.minutes, initial.minutes)
-        self.assertLess(after_gap.minutes, initial.minutes)
+        self.assertEqual(after_gap.minutes, initial.minutes)
         long_rides = [s.minutes for s in self.plan if s.title == "Long ride"]
         self.assertGreaterEqual(len(set(long_rides)), 5)
         self.assertIn(185, long_rides)
@@ -226,6 +226,25 @@ class TriathlonSyncTest(unittest.TestCase):
         self.assertEqual(stats["active_minutes"], 20)
         self.assertEqual(stats["completed_active_minutes"], 20)
         self.assertEqual(stats["completed_planned_minutes"], 20)
+
+    def test_overload_requires_both_planned_overrun_and_recovery(self):
+        from unittest.mock import Mock
+        from training_status import planned_overload
+        now = self.now.replace(hour=16)
+        day = now.date().isoformat()
+        slots = [{"key": f"{day}-cycling", "day": day, "sport": "cycling", "minutes": 65, "distance": 0}]
+        client = Mock()
+        client.get_training_readiness.return_value = [
+            {"timestampLocal": f"{day}T15:30:00", "recoveryTime": 1800}]
+        def overrun(minutes):
+            ride = Activity(now.date(), "cycling", minutes, start=f"{day}T08:00:00")
+            return planned_overload(client, now, [ride], slots, {})
+        self.assertFalse(overrun(67))
+        self.assertTrue(overrun(78))
+        client.get_training_readiness.return_value[0]["recoveryTime"] = 900
+        self.assertFalse(overrun(78))
+        client.get_training_readiness.return_value = []
+        self.assertFalse(overrun(78))
 
     def test_dashboard_includes_past_actuals_and_all_campaign_weeks(self):
         history = [Activity(date(2026, 11, 30), "cycling", 65, 23000, "Morning ride")]

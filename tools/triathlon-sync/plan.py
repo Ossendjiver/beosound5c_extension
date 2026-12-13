@@ -1,6 +1,5 @@
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
-from statistics import median
 
 
 DAY = timedelta(days=1)
@@ -40,6 +39,7 @@ class Session:
     buffers: tuple[int, int] | None = None
     open_water: bool = False
     speed_baseline: float | None = None
+    goal_speed: float | None = None
 
 
 def workout_title(session):
@@ -139,28 +139,26 @@ OPEN_WATER_WEEKS = {10, 12, 13}
 
 def plan_end(config):
     start = date.fromisoformat(config["start"])
-    race_a = date.fromisoformat(config["races"]["A"]["date"])
-    finish = max(start + (len(WEEK_TARGETS) * 7 - 1) * DAY,
-                 race_a + config["recovery_days"] * DAY)
-    if half := config["races"].get("H"):
-        finish = max(finish, date.fromisoformat(half["date"]))
-    return finish
+    ends = [start + (len(WEEK_TARGETS) * 7 - 1) * DAY]
+    for key, race in config["races"].items():
+        ends.append(date.fromisoformat(race["date"]) + (config["recovery_days"] if key == "A" else 0) * DAY)
+    return max(ends)
 
 
 def phase(day, race_a, race_b, half):
-    if 0 < (day - race_a).days <= 7:
+    if race_a and 0 < (day - race_a).days <= 7:
         return "recovery", 1.0
-    if day > race_a:
-        if half and 0 < (half - day).days <= 13:
-            return "70.3 taper", 0.55 if (half - day).days <= 3 else 0.80
+    if half and 0 < (half - day).days <= 13:
+        return "70.3 taper", 0.55 if (half - day).days <= 3 else 0.80
+    if race_a and day > race_a:
         if day <= race_a + 14 * DAY:
             return "return to training", 1.0
         return "build", 1.0
-    if 0 < (day - race_b).days <= 5:
+    if race_b and 0 < (day - race_b).days <= 5:
         return "recovery", 0.75
-    if 0 < (race_a - day).days <= 8:
+    if race_a and 0 < (race_a - day).days <= 8:
         return "A-race taper", 0.60 if (race_a - day).days <= 3 else 0.70
-    if 0 < (race_b - day).days <= 5:
+    if race_b and 0 < (race_b - day).days <= 5:
         return "B-race taper", 0.60 if (race_b - day).days <= 2 else 0.75
     return "build", 1.0
 
@@ -175,7 +173,6 @@ class LoadTrend:
     long_session: float
     recent_count: int
     setback: bool
-    heavy: bool
 
 
 def training_trend(history, sport, today, races):
@@ -191,13 +188,9 @@ def training_trend(history, sport, today, races):
         elapsed < comparison * 0.60 or not recent_day)
     improving = len(active_days) >= 3 and len({a.day for a in earlier}) >= 3 and (
         elapsed >= comparison * 1.20 and recent_day)
-    comparable = [a.minutes for a in recent if a.day < today - DAY]
-    heavy = any(a.day >= today - DAY and
-                a.minutes >= max(60, median(comparable) * 1.6 if comparable else 90)
-                for a in latest)
     benchmarks = sorted((reference_load(a) for a in latest if reference_load(a) > 0), reverse=True)
     long_session = max(benchmarks, default=0)
-    return LoadTrend(1.10 if improving else 1.0, long_session, len(active_days), setback, heavy)
+    return LoadTrend(1.10 if improving else 1.0, long_session, len(active_days), setback)
 
 
 def swim_steps(metres, technique, easy):
@@ -250,7 +243,7 @@ def adjusted_target(target, sport, trend, day, today, phase_label, phase_factor,
     # Near-term evidence can hold back an individual discipline. Projected
     # targets further out still progress and get reconsidered as activities arrive.
     factor = min(1.0, trend.factor) if phase_label != "build" else trend.factor
-    reduced = (trend.setback and ahead <= 10) or (heavy and ahead <= 2)
+    reduced = heavy and 0 <= ahead <= 2
     if reduced:
         factor *= 0.75
     value = target * phase_factor * factor
@@ -264,16 +257,14 @@ def adjusted_target(target, sport, trend, day, today, phase_label, phase_factor,
     return value, reduced
 
 
-def build_plan(config, today, history, moves=None):
+def build_plan(config, today, history, moves=None, *, overload=False):
     start = date.fromisoformat(config["start"])
-    race_a = date.fromisoformat(config["races"]["A"]["date"])
-    race_b = date.fromisoformat(config["races"]["B"]["date"])
     races = {date.fromisoformat(race["date"]): key for key, race in config["races"].items()}
+    race_a = next((day for day, key in races.items() if key == "A"), None)
+    race_b = next((day for day, key in races.items() if key == "B"), None)
     half = next((day for day, key in races.items() if key == "H"), None)
     all_targets = WEEK_TARGETS + HALF_TARGETS if half else WEEK_TARGETS
     trends = {sport: training_trend(history, sport, today, races) for sport in SPORTS}
-    race_load = any(a.day in races and today - DAY <= a.day <= today for a in history)
-    heavy = race_load or any(trend.heavy for trend in trends.values())
     setbacks = {sport: date.fromisoformat(day) for sport, day in config.get("setback_until", {}).items()}
     sessions = []
     end = plan_end(config)
@@ -299,7 +290,7 @@ def build_plan(config, today, history, moves=None):
         target = targets[tuple(SLOTS).index(weekday)]
         label, taper = phase(day, race_a, race_b, half)
         trend = trends[sport]
-        value, reduced = adjusted_target(target, sport, trend, day, today, label, taper, heavy)
+        value, reduced = adjusted_target(target, sport, trend, day, today, label, taper, overload)
         if weekday in (5, 6) and 0 <= (day - today).days <= 10 and label == "build":
             # A distant session is a target. A near-term long session earns its
             # duration from recent completed work, including an easy restart.
@@ -318,8 +309,10 @@ def build_plan(config, today, history, moves=None):
             title = "Bike race-effort intervals" if sport == "cycling" else "Run race-effort intervals"
         block = f"Week {week + 1} of 12" if week < 12 else f"70.3 lead-in · Week {week - 11}"
         notes = f"{block} · {label.capitalize()}."
-        if reduced:
-            notes += " Reduced load for a recent setback or unusually long effort."
+        if overload and 0 <= (day - today).days <= 2:
+            notes += " Reduced load after exceeding a planned workout with high Garmin recovery time."
+        if return_days <= 7:
+            notes += " Easy return after a manually scheduled setback."
         open_water = weekday == 0 and week in OPEN_WATER_WEEKS and not reduced and label != "recovery"
         if sport == "swimming":
             easy = label != "build" or reduced
