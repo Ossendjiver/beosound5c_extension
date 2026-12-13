@@ -438,6 +438,57 @@ class GoogleCalendar:
                 response.raise_for_status()
 
 
+def garmin_step_order(steps, start=1):
+    for step in steps:
+        step["stepOrder"] = start
+        start += 1
+        if "workoutSteps" in step:
+            start = garmin_step_order(step["workoutSteps"], start)
+    return start
+
+
+def garmin_repeats(specs, steps, pool):
+    result = []
+    index = 0
+    group_id = 0
+    while index < len(steps):
+        width = 2 if (index + 1 < len(specs) and specs[index][0] == "interval"
+                      and specs[index + 1][0] == "recovery") else 1
+        pattern = specs[index:index + width]
+        end = index + width
+        while specs[end:end + width] == pattern:
+            end += width
+        count = (end - index) // width
+        trailing_effort = width == 2 and specs[end:end + 1] == pattern[:1]
+        if trailing_effort:
+            end += 1
+            count += 1
+        if count == 1:
+            result.append(steps[index])
+            index += 1
+            continue
+        group_id += 1
+        children = [step | {"childStepId": group_id} for step in steps[index:index + width]]
+        skip_rest = width == 2 and (pool or trailing_effort)
+        result.append({
+            "type": "RepeatGroupDTO", "childStepId": group_id, "numberOfIterations": count,
+            "stepType": {"stepTypeId": 6, "stepTypeKey": "repeat", "displayOrder": 6},
+            "endCondition": {"conditionTypeId": 7, "conditionTypeKey": "iterations",
+                             "displayOrder": 7, "displayable": False},
+            "endConditionValue": count, "skipLastRestStep": skip_rest if width == 2 else None,
+            "smartRepeat": False, "workoutSteps": children,
+        })
+        if pool and skip_rest:
+            result.append(children[-1] | {
+                "childStepId": None, "endConditionValue": 0, "description": "Press Lap to continue",
+                "endCondition": {"conditionTypeId": 1, "conditionTypeKey": "lap.button",
+                                 "displayOrder": 1, "displayable": True},
+            })
+        index = end
+    garmin_step_order(result)
+    return result
+
+
 def garmin_body(session, pool_length):
     from garminconnect import workout
 
@@ -456,6 +507,8 @@ def garmin_body(session, pool_length):
             if kind == "recovery":
                 step.stepType = {"stepTypeId": workout.StepType.REST, "stepTypeKey": "rest",
                                  "displayOrder": 5}
+                step.endCondition = {"conditionTypeId": 8, "conditionTypeKey": "fixed.rest",
+                                     "displayOrder": 8, "displayable": True}
             else:
                 step.strokeType = {"strokeTypeId": 6, "strokeTypeKey": "free", "displayOrder": 6}
                 step.preferredEndConditionUnit = {"unitKey": "meter"}
@@ -487,6 +540,9 @@ def garmin_body(session, pool_length):
         workout.WorkoutSegment(segmentOrder=1, sportType=instance.sportType, workoutSteps=steps)
     ]
     body = instance.to_dict()
+    segment = body["workoutSegments"][0]
+    segment["workoutSteps"] = garmin_repeats(session.steps, segment["workoutSteps"],
+                                             session.sport == "swimming")
     if session.sport == "swimming":
         body["poolLength"] = pool_length
         body["poolLengthUnit"] = {"unitKey": "meter"}
@@ -518,8 +574,7 @@ def garmin_brick_body(ride, run, pool_length):
     bike_leg, = bike["workoutSegments"]
     run_leg, = jog["workoutSegments"]
     run_leg["segmentOrder"] = 2
-    for order, step in enumerate(run_leg["workoutSteps"], len(bike_leg["workoutSteps"]) + 1):
-        step["stepOrder"] = order
+    garmin_step_order(run_leg["workoutSteps"], garmin_step_order(bike_leg["workoutSteps"]))
     minutes = ride.minutes + run.minutes
     notes = (f"Bike {ride.minutes} min · {session_target(ride).label}\n"
              f"Transition 5 min\nRun {run.minutes} min · {session_target(run).label}")

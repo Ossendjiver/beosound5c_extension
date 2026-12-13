@@ -115,6 +115,14 @@ class TriathlonSyncTest(unittest.TestCase):
         garmin = garmin_body(self.swim, self.config["pool_length_m"])
         self.assertEqual(garmin["poolLength"], 50)
         steps = garmin["workoutSegments"][0]["workoutSteps"]
+        repeats = next(step for step in steps if step.get("skipLastRestStep"))
+        swim, rest = repeats["workoutSteps"]
+        self.assertEqual(swim["endConditionValue"], 100)
+        self.assertEqual((rest["endCondition"]["conditionTypeKey"], rest["endConditionValue"]), ("fixed.rest", 20))
+        self.assertEqual(steps[steps.index(repeats) + 1]["endCondition"]["conditionTypeKey"], "lap.button")
+        self.assertEqual(repeats["numberOfIterations"],
+                         sum(kind == "interval" for kind, *_ in self.swim.steps))
+        steps = [child for step in steps for child in step.get("workoutSteps", [step])]
         self.assertEqual({step["endConditionValue"] for step in steps
                           if step["endCondition"]["conditionTypeKey"] == "distance"}, {100})
 
@@ -289,6 +297,7 @@ class TriathlonSyncTest(unittest.TestCase):
         self.assertEqual(target.label, "25–29 km/h")
         self.assertIn("Steady target: 25–29 km/h", calendar_body(bike, self.tz)["description"])
         swim = garmin_body(self.swim, 25)["workoutSegments"][0]["workoutSteps"]
+        swim = [child for step in swim for child in step.get("workoutSteps", [step])]
         swim_set = next(step for step in swim if step["stepType"]["stepTypeKey"] == "main")
         self.assertEqual(swim_set["secondaryTargetType"]["workoutTargetTypeKey"], "pace.zone")
         self.assertAlmostEqual(swim_set["secondaryTargetValueOne"], 100 / 120)
@@ -397,7 +406,8 @@ class TriathlonSyncTest(unittest.TestCase):
         body = garmin_body(self.swim, pool_length)
         steps = body["workoutSegments"][0]["workoutSteps"]
         self.assertEqual(body["poolLengthUnit"], {"unitKey": "meter"})
-        self.assertEqual(steps[0]["preferredEndConditionUnit"], {"unitKey": "meter"})
+        first = steps[0].get("workoutSteps", steps)[0]
+        self.assertEqual(first["preferredEndConditionUnit"], {"unitKey": "meter"})
 
         item = {"workoutId": 1, "id": 123, "date": self.swim.day.isoformat(), "itemType": "workout"}
         client.get_workouts.side_effect = [[], [body | {"workoutId": 1}], []]
