@@ -115,7 +115,8 @@ class TriathlonSyncTest(unittest.TestCase):
         garmin = garmin_body(self.swim, self.config["pool_length_m"])
         self.assertEqual(garmin["poolLength"], 50)
         steps = garmin["workoutSegments"][0]["workoutSteps"]
-        repeats = next(step for step in steps if step.get("skipLastRestStep"))
+        repeats = next(step for step in steps if len(step.get("workoutSteps", [])) == 2)
+        self.assertFalse(repeats["skipLastRestStep"])
         swim, rest = repeats["workoutSteps"]
         self.assertEqual(swim["endConditionValue"], 100)
         self.assertEqual((rest["endCondition"]["conditionTypeKey"], rest["endConditionValue"]), ("fixed.rest", 20))

@@ -469,7 +469,7 @@ def garmin_repeats(specs, steps, pool):
             continue
         group_id += 1
         children = [step | {"childStepId": group_id} for step in steps[index:index + width]]
-        skip_rest = width == 2 and (pool or trailing_effort)
+        skip_rest = trailing_effort
         result.append({
             "type": "RepeatGroupDTO", "childStepId": group_id, "numberOfIterations": count,
             "stepType": {"stepTypeId": 6, "stepTypeKey": "repeat", "displayOrder": 6},
@@ -478,7 +478,7 @@ def garmin_repeats(specs, steps, pool):
             "endConditionValue": count, "skipLastRestStep": skip_rest if width == 2 else None,
             "smartRepeat": False, "workoutSteps": children,
         })
-        if pool and skip_rest:
+        if pool and width == 2:
             result.append(children[-1] | {
                 "childStepId": None, "endConditionValue": 0, "description": "Press Lap to continue",
                 "endCondition": {"conditionTypeId": 1, "conditionTypeKey": "lap.button",
