@@ -447,7 +447,7 @@ def garmin_step_order(steps, start=1):
     return start
 
 
-def garmin_repeats(specs, steps, pool):
+def garmin_repeats(specs, steps):
     result = []
     index = 0
     group_id = 0
@@ -478,12 +478,6 @@ def garmin_repeats(specs, steps, pool):
             "endConditionValue": count, "skipLastRestStep": skip_rest if width == 2 else None,
             "smartRepeat": False, "workoutSteps": children,
         })
-        if pool and width == 2:
-            result.append(children[-1] | {
-                "childStepId": None, "endConditionValue": 0, "description": "Press Lap to continue",
-                "endCondition": {"conditionTypeId": 1, "conditionTypeKey": "lap.button",
-                                 "displayOrder": 1, "displayable": True},
-            })
         index = end
     garmin_step_order(result)
     return result
@@ -541,8 +535,7 @@ def garmin_body(session, pool_length):
     ]
     body = instance.to_dict()
     segment = body["workoutSegments"][0]
-    segment["workoutSteps"] = garmin_repeats(session.steps, segment["workoutSteps"],
-                                             session.sport == "swimming")
+    segment["workoutSteps"] = garmin_repeats(session.steps, segment["workoutSteps"])
     if session.sport == "swimming":
         body["poolLength"] = pool_length
         body["poolLengthUnit"] = {"unitKey": "meter"}

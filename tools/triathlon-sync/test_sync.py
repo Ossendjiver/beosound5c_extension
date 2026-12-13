@@ -120,7 +120,8 @@ class TriathlonSyncTest(unittest.TestCase):
         swim, rest = repeats["workoutSteps"]
         self.assertEqual(swim["endConditionValue"], 100)
         self.assertEqual((rest["endCondition"]["conditionTypeKey"], rest["endConditionValue"]), ("fixed.rest", 20))
-        self.assertEqual(steps[steps.index(repeats) + 1]["endCondition"]["conditionTypeKey"], "lap.button")
+        cooldown = steps[steps.index(repeats) + 1]
+        self.assertEqual(cooldown.get("workoutSteps", [cooldown])[0]["stepType"]["stepTypeKey"], "cooldown")
         self.assertEqual(repeats["numberOfIterations"],
                          sum(kind == "interval" for kind, *_ in self.swim.steps))
         steps = [child for step in steps for child in step.get("workoutSteps", [step])]
