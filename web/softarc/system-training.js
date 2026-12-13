@@ -59,7 +59,10 @@
         const pct = data.required ? Math.round(100 * data.completed / data.required) : 0;
         byId('ring').style.setProperty('--progress', `${Math.min(100, pct)}%`);
         byId('time').textContent = elapsed(data.active_minutes);
-        byId('target').textContent = `of ${elapsed(data.planned_minutes)} planned`;
+        byId('target').textContent = data.completed
+            && data.completed_planned_minutes != null
+            ? `Done ${elapsed(data.completed_active_minutes)} / ${elapsed(data.completed_planned_minutes)} · Week plan ${elapsed(data.planned_minutes)}`
+            : `Week plan ${elapsed(data.planned_minutes)}`;
         byId('execution').textContent = data.execution === null ? '—' : `${data.execution}%`;
 
         byId('sports').replaceChildren();

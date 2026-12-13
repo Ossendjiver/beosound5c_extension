@@ -213,6 +213,19 @@ class TriathlonSyncTest(unittest.TestCase):
         stats, _ = training_snapshot(self.config, now, history, [], [self.swim], set(), previous)
         self.assertEqual((stats["completed"], stats["required"], stats["execution"]), (1, 2, 80))
         self.assertEqual(stats["active_minutes"], 36)
+        self.assertEqual(stats["completed_active_minutes"], 36)
+        self.assertEqual(stats["completed_planned_minutes"], 45)
+
+    def test_dashboard_compares_moving_swim_time_to_distance_steps(self):
+        now = self.swim.start + timedelta(hours=1)
+        history = [Activity(self.swim.day, "swimming", 32, 1000, moving_minutes=20)]
+        previous = [{"key": self.swim.key, "day": self.swim.day.isoformat(), "sport": "swimming",
+                     "minutes": 35, "distance": 1000,
+                     "details": "1000 m — Steady · 1:55–2:05 /100 m\n5 min — Rest at the wall"}]
+        stats, _ = training_snapshot(self.config, now, history, [], [], set(), previous)
+        self.assertEqual(stats["active_minutes"], 20)
+        self.assertEqual(stats["completed_active_minutes"], 20)
+        self.assertEqual(stats["completed_planned_minutes"], 20)
 
     def test_dashboard_includes_past_actuals_and_all_campaign_weeks(self):
         history = [Activity(date(2026, 11, 30), "cycling", 65, 23000, "Morning ride")]

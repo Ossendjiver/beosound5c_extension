@@ -15,6 +15,11 @@ class Activity:
     distance: float = 0
     name: str = ""
     start: str = ""
+    moving_minutes: float | None = None
+
+    @property
+    def active_minutes(self):
+        return self.minutes if self.moving_minutes is None else self.moving_minutes
 
 
 @dataclass(frozen=True)
@@ -87,8 +92,10 @@ def from_garmin(rows, first, today):
         minutes = float(row.get("duration") or 0) / 60
         if first <= day <= today and minutes > 0:
             local_start = datetime.fromisoformat(row["startTimeLocal"]).isoformat()
+            moving = float(row.get("movingDuration") or 0) / 60
             activities.append(Activity(day, sport, minutes, float(row.get("distance") or 0),
-                                       row.get("activityName") or "", local_start))
+                                       row.get("activityName") or "", local_start,
+                                       moving if 0 < moving <= minutes else None))
     return activities
 
 

@@ -6,12 +6,33 @@ from statistics import mean
 
 from destinations import google_time, private, session_description
 from plan import DAY, SPORTS, plan_end, workout_title
+from training_speed import BASE
 from training_weather import workout_weather
 
 
 def _slot(key, day, sport, minutes, distance=0, **details):
     return {"key": key.removesuffix("-reflow"), "day": day.isoformat(),
             "sport": sport, "minutes": minutes, "distance": distance, **details}
+
+
+def _planned_active(slot):
+    if slot["sport"] != "swimming":
+        return slot["minutes"]
+    # Distance steps describe time spent swimming. Timed wall rests and
+    # the booking allowance do not contribute to the active-time target.
+    seconds = 0
+    for line in (slot.get("details") or "").splitlines():
+        distance = re.match(r"^(\d+) m — ", line)
+        if not distance:
+            continue
+        pace = re.search(r"(\d+):(\d{2})–(\d+):(\d{2}) /100 m", line)
+        per_100 = BASE["swimming"]
+        if pace:
+            fast_min, fast_sec, slow_min, slow_sec = map(int, pace.groups())
+            per_100 = (60 * (fast_min + slow_min) + fast_sec + slow_sec) / 2
+        seconds += int(distance[1]) * per_100 / 100
+    return seconds / 60 if seconds else (slot["distance"] * BASE["swimming"] / 6000
+                                         if slot["distance"] else slot["minutes"])
 
 
 def _matches(slots, history, first, today):
@@ -86,12 +107,12 @@ def training_snapshot(config, now, history, events, sessions, suppressed, previo
         "sport": sport,
         "required": sum(s["sport"] == sport for s in active_slots),
         "completed": sum(s["sport"] == sport and s["key"] in matched for s in active_slots),
-        "minutes": round(sum(a.minutes for a in week_history if a.sport == sport)),
+        "minutes": round(sum(a.active_minutes for a in week_history if a.sport == sport)),
     } for sport in SPORTS]
     weeks = []
     for offset in range(3, -1, -1):
         start = first - offset * 7 * DAY
-        minutes = round(sum(a.minutes for a in history if start <= a.day < start + 7 * DAY))
+        minutes = round(sum(a.active_minutes for a in history if start <= a.day < start + 7 * DAY))
         weeks.append({"date": start.isoformat(), "minutes": minutes})
 
     upcoming = min((s for s in sessions if s.start and s.start > now and first <= s.day <= last
@@ -144,8 +165,11 @@ def training_snapshot(config, now, history, events, sessions, suppressed, previo
         "updated": now.isoformat(), "timezone": config["timezone"],
         "week_start": first.isoformat(), "week_number": week,
         "completed": len(matched), "required": len(active_slots),
-        "active_minutes": sum(s["minutes"] for s in sports),
-        "planned_minutes": sum(s["minutes"] for s in active_slots),
+        "active_minutes": round(sum(a.active_minutes for a in week_history)),
+        "planned_minutes": round(sum(_planned_active(s) for s in active_slots)),
+        "completed_active_minutes": round(sum(a.active_minutes for _, a in matched.values())),
+        "completed_planned_minutes": round(sum(_planned_active(s) for s in active_slots
+                                               if s["key"] in matched)),
         "execution": round(mean(score for score, _ in matched.values()) * 100) if matched else None,
         "sports": sports, "weeks": weeks, "next_workout": next_workout,
         "activities": activities,
