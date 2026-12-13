@@ -1,5 +1,6 @@
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
+from training_speed import race_goal_summary
 
 
 DAY = timedelta(days=1)
@@ -40,6 +41,7 @@ class Session:
     open_water: bool = False
     speed_baseline: float | None = None
     goal_speed: float | None = None
+    race_goal_speed: float | None = None
 
 
 def workout_title(session):
@@ -260,6 +262,7 @@ def adjusted_target(target, sport, trend, day, today, phase_label, phase_factor,
 def build_plan(config, today, history, moves=None, *, overload=False):
     start = date.fromisoformat(config["start"])
     races = {date.fromisoformat(race["date"]): key for key, race in config["races"].items()}
+    race_dates = sorted(races)
     race_a = next((day for day, key in races.items() if key == "A"), None)
     race_b = next((day for day, key in races.items() if key == "B"), None)
     half = next((day for day, key in races.items() if key == "H"), None)
@@ -275,9 +278,11 @@ def build_plan(config, today, history, moves=None, *, overload=False):
             key = races[day]
             race = config["races"][key]
             race_notes = ("70.3 target: 1.9 km swim, 90 km bike, 21.1 km run." if key == "H" else
-                          f"Race {key} · Olympic distance: 1.5 km swim, 40 km bike, 10 km run.")
+                          "Olympic distance: 1.5 km swim, 40 km bike, 10 km run." if key in ("A", "B")
+                          else "Scheduled race.")
             sessions.append(Session(f"race-{key}", day, "race", race["name"], 0,
-                                    race_notes, location=race["location"]))
+                                    f"{race_notes}\n\n{race_goal_summary(config, race)}",
+                                    location=race["location"]))
             continue
         weekday = day.weekday()
         if weekday not in SLOTS or any(0 < (day - race).days <= 2 for race in races):
@@ -314,6 +319,11 @@ def build_plan(config, today, history, moves=None, *, overload=False):
         if return_days <= 7:
             notes += " Easy return after a manually scheduled setback."
         open_water = weekday == 0 and week in OPEN_WATER_WEEKS and not reduced and label != "recovery"
+        effort = race_effort(week, sport, label) if quality else None
+        next_key = next((races[when] for when in race_dates if when > day), None)
+        effort_key = ("H" if half and day < half and (open_water or (effort and "70.3" in effort[2]))
+                      else next_key)
+        race_goal = config["races"].get(effort_key, {}).get("goals", {}).get(sport)
         if sport == "swimming":
             easy = label != "build" or reduced
             steps = swim_steps(value, weekday == 0 and not open_water, easy)
@@ -325,12 +335,15 @@ def build_plan(config, today, history, moves=None, *, overload=False):
                       "Build relaxed endurance with more 100 m repeats.")
             if open_water:
                 title = "Open water"
+                if race_goal is not None:
+                    steps = tuple((kind, unit, amount, "Controlled swim race effort" if kind == "interval" else note)
+                                  for kind, unit, amount, note in steps)
                 notes += (" Join a supervised session or an organised group. Practise sighting,"
                           " buoy turns and a sustained controlled 70.3 effort. Use the pool"
                           " sets below when a group or suitable conditions are unavailable.")
         else:
             minutes = max(10, round(value))
-            steps = time_steps(minutes, title, race_effort(week, sport, label) if quality else None, week)
+            steps = time_steps(minutes, title, effort, week)
             if label != "build" or reduced:
                 notes += " Keep the effort easy."
             elif title == "Long ride":
@@ -340,7 +353,8 @@ def build_plan(config, today, history, moves=None, *, overload=False):
         # original Wednesday slot key keeps existing calendar events stable.
         actual_day = day + DAY if quality and weekday == 2 else day
         sessions.append(Session(f"{day.isoformat()}-{sport}", actual_day, sport, title, minutes, notes, steps,
-                                prefix=workout_prefix(week, sport, sequence), open_water=open_water))
+                                prefix=workout_prefix(week, sport, sequence), open_water=open_water,
+                                race_goal_speed=race_goal))
 
         brick = targets[-1]
         run_trend = trends["running"]

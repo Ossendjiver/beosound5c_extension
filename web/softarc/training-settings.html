@@ -58,6 +58,7 @@
     </section>
     <section>
       <h2>Race calendar</h2>
+      <p>Set a goal for each leg, or leave it blank to show the default goal on race day.</p>
       <div id="races"></div>
       <button type="button" id="add">Add race</button>
     </section>
@@ -72,6 +73,9 @@
       <label>Date<input data-field="date" type="date" required></label>
       <label>Location<input data-field="location"></label>
       <label>Plan role<select data-role><option value="">Additional race</option><option value="B">Race B</option><option value="A">Race A</option><option value="H">70.3 target</option></select></label>
+      <label>Swim goal (mm:ss / 100 m)<input data-goal="swimming" placeholder="Use default"></label>
+      <label>Bike goal (km/h)<input data-goal="cycling" type="number" min="12" max="45" step=".1" placeholder="Use default"></label>
+      <label>Run goal (mm:ss / km)<input data-goal="running" placeholder="Use default"></label>
     </div>
     <button type="button" data-remove>Remove race</button>
   </fieldset>

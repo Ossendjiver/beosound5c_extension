@@ -43,12 +43,11 @@ def validate_config(config):
         if not race["calendar_match"]:
             raise ValueError("Each race needs calendar matching text")
         re.compile(race["calendar_match"])
+        validate_goals(race.get("goals", {}))
     ranked = [dates[key] for key in ("B", "A", "H") if key in dates]
     if len(set(dates.values())) != len(dates) or ranked != sorted(ranked):
         raise ValueError("Race dates must be distinct, with B before A before 70.3")
-    for sport, target in config.get("training_goals", {}).items():
-        if sport not in GOALS or type(target) not in (int, float) or not LIMITS[sport][0] <= target <= LIMITS[sport][1]:
-            raise ValueError(f"Invalid goal for {sport}")
+    validate_goals(config.get("training_goals", {}))
     for name, value in config.get("load_adjustment", {}).items():
         if name not in LOAD_DEFAULTS or type(value) is not int or not 1 <= value <= 168:
             raise ValueError(f"Invalid overload setting: {name}")
@@ -83,6 +82,14 @@ def validate_config(config):
         if any(time.fromisoformat(value).tzinfo for value in gym.get(key, [])):
             raise ValueError(f"Strength preview {key} must use local times without offsets")
     return config
+
+
+def validate_goals(goals):
+    if not isinstance(goals, dict):
+        raise ValueError("Pace goals must be keyed by sport")
+    for sport, target in goals.items():
+        if sport not in GOALS or type(target) not in (int, float) or not LIMITS[sport][0] <= target <= LIMITS[sport][1]:
+            raise ValueError(f"Invalid goal for {sport}")
 
 
 def load_config(path):

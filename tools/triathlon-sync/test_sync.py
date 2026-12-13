@@ -36,6 +36,20 @@ class TriathlonSyncTest(unittest.TestCase):
         self.assertEqual(adjusted[self.swim.key].start.strftime("%H:%M"), "08:30")
         self.assertNotIn(self.club.key, adjusted)
 
+    def test_individual_race_paces_use_overrides_and_defaults(self):
+        from training_speed import race_goal_summary, session_target
+        from dataclasses import replace
+        race = self.config["races"]["H"] | {"goals": {"cycling": 34, "running": 255}}
+        config = self.config | {"races": self.config["races"] | {"H": race}}
+        plan = build_plan(config, self.first, [])
+        event = next(session for session in plan if session.key == "race-H")
+        self.assertIn("Swim 1:40/100 m · Bike 34 km/h · Run 4:15/km", event.notes)
+        bike = next(session for session in plan if session.sport == "cycling"
+                    and any("70.3 race effort" in step[3] for step in session.steps))
+        self.assertEqual(bike.race_goal_speed, 34)
+        self.assertEqual(session_target(bike, "interval", "70.3 race effort").label, "34–36 km/h")
+        self.assertEqual(session_target(bike).label, session_target(replace(bike, race_goal_speed=None)).label)
+
     def test_history_changes_volume(self):
         earlier = [Activity(self.first - timedelta(days=days), "cycling", 45)
                    for days in (16, 20, 24, 28)]

@@ -14,6 +14,11 @@ function addRace(key, race = {}) {
     for (const input of row.querySelectorAll('[data-field]')) {
         input.value = race[input.dataset.field] || '';
     }
+    for (const input of row.querySelectorAll('[data-goal]')) {
+        const sport = input.dataset.goal;
+        const target = race.goals?.[sport];
+        if (target != null) input.value = sport === 'cycling' ? target : pace(target);
+    }
     row.querySelector('[data-remove]').onclick = () => row.remove();
     races.append(row);
 }
@@ -55,6 +60,9 @@ function collect() {
             ? newRaceId() : row.dataset.key);
         if (key in events) throw new Error('Choose each race role only once.');
         const race = Object.fromEntries([...row.querySelectorAll('[data-field]')].map(input => [input.dataset.field, input.value.trim()]));
+        race.goals = Object.fromEntries([...row.querySelectorAll('[data-goal]')]
+            .filter(input => input.value.trim())
+            .map(input => [input.dataset.goal, speed(input.dataset.goal, input.value.trim())]));
         const old = saved.races[row.dataset.key];
         race.calendar_match = old?.name === race.name ? old.calendar_match
             : race.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

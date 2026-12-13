@@ -23,6 +23,13 @@ def speed_string(value):
     return f"{value:g}"
 
 
+def race_goal_summary(config, race):
+    goals = GOALS | config.get("training_goals", {}) | race.get("goals", {})
+    return (f"Race goals · Swim {pace_string(goals['swimming'])}/100 m"
+            f" · Bike {speed_string(goals['cycling'])} km/h"
+            f" · Run {pace_string(goals['running'])}/km")
+
+
 @dataclass(frozen=True)
 class SpeedTarget:
     low: float  # Garmin's range in metres per second
@@ -41,9 +48,12 @@ def session_target(session, kind="interval", note=""):
     brick = session.title == "Brick run"
     goal = session.goal_speed
     half_effort = quality and "70.3" in note
+    race_goal = session.race_goal_speed if quality else None
+    if race_goal is None and half_effort:
+        race_goal = goal
     if sport == "cycling":
         offsets = (-6, -2) if gentle else (-4, 0) if recovery_day else (0, 3) if quality else (-2, 2)
-        lower, upper = ((goal + n for n in (0, 2)) if half_effort and goal is not None
+        lower, upper = ((race_goal + n for n in (0, 2)) if race_goal is not None
                         else (standard + n for n in offsets))
         return SpeedTarget(lower / 3.6, upper / 3.6, f"{speed_string(lower)}–{speed_string(upper)} km/h")
     if sport == "swimming":
@@ -55,7 +65,7 @@ def session_target(session, kind="interval", note=""):
         offsets = ((18, 40) if gentle or recovery_day else (5, 20) if brick else
                    (-10, 0) if quality else (-5, 10))
         length = 1000
-    fast, slow = ((goal, goal + 10) if sport == "running" and half_effort and goal is not None
+    fast, slow = ((race_goal, race_goal + (5 if sport == "swimming" else 10)) if race_goal is not None
                   else (standard + n for n in offsets))
     unit = "/100 m" if length == 100 else "/km"
     return SpeedTarget(length / slow, length / fast, f"{pace_string(fast)}–{pace_string(slow)} {unit}")

@@ -6,7 +6,7 @@ from statistics import mean
 
 from destinations import google_time, private, session_description
 from plan import DAY, SPORTS, plan_end, workout_title
-from training_speed import BASE
+from training_speed import BASE, race_goal_summary
 from training_weather import workout_weather
 
 
@@ -195,7 +195,9 @@ def training_snapshot(config, now, history, events, sessions, suppressed, previo
     for race in config["races"].values():
         if first.isoformat() <= race["date"] <= last.isoformat():
             activities.append({"day": race["date"], "title": race["name"], "sport": "race",
-                               "state": "Race", "details": race["location"], "start": None})
+                               "state": "Race",
+                               "details": "\n".join(filter(None, (race["location"], race_goal_summary(config, race)))),
+                               "start": None})
     activities.sort(key=lambda item: (item["day"], item.get("start") or item.get("actual", {}).get("start") or ""))
     return {
         "updated": now.isoformat(), "timezone": config["timezone"],
