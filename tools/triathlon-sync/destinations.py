@@ -14,7 +14,7 @@ from training_speed import session_target
 OWNER = "bs5c-triathlon"
 CALENDAR_COLOR = "4"  # Flamingo (Flamant rose)
 SCOPE = ["https://www.googleapis.com/auth/calendar.events"]
-PREFIX = re.compile(r"^\d{2}\.\d{2}\.(?:Swim|Bike|Run|Gym)\.\d{2}\b")
+PREFIX = re.compile(r"^\d{2}\.\d{2}\.(?:Swim|Bike|Run|Gym|Core)\.\d{2}\b")
 NOTE_SUFFIX = " · BS5C"
 
 
@@ -59,7 +59,8 @@ def calendar_body(session, tz):
         })
     return {
         "summary": summary, "start": start, "end": end, "description": description,
-        "location": session.location, "transparency": "opaque", "colorId": CALENDAR_COLOR,
+        "location": session.location,
+        "transparency": "transparent" if "-core-" in session.key else "opaque", "colorId": CALENDAR_COLOR,
         "extendedProperties": {"private": properties},
     }
 

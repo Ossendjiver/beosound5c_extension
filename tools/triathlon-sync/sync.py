@@ -281,6 +281,9 @@ def run_sync(config, state, apply):
             gym_sessions = list(strength_sessions(config, now, sessions, busy, legs, suppressed,
                                                   progression.get("increases", {})))
             sessions = sorted([*sessions, *gym_sessions], key=lambda s: (s.day, s.start is None, s.start))
+        if config.get("optional_core", False):
+            for visit in (1, 2):
+                sessions.extend(strength_sessions(config, now, sessions, busy, legs, suppressed, {}, core_visit=visit))
         print(f"{len(rows)} Garmin activities read. {len(sessions)} future sessions and races. "
               f"{skipped} sessions skipped due to calendar conflicts.")
         if config.get("strength_preview", {}).get("enabled"):

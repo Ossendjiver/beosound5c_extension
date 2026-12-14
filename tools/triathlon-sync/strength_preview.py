@@ -24,6 +24,22 @@ ROUTINE = (
     ("Dumbbell squat", "SQUAT", "DUMBBELL_SQUAT", "kg", ((20, 10),) * 3, 60),
 )
 GYM_TITLE = "Gym routine"
+CORE_TITLE = "Optional beginner core"
+CORE_ROUND = (
+    ("Abdominal crunch", "CRUNCH", "CRUNCH", ""),
+    ("Russian twist", "CORE", "RUSSIAN_TWIST", ""),
+    ("Mountain climbers", "PLANK", "MOUNTAIN_CLIMBER", ""),
+    ("Heel touches", "CORE", "HEEL_TAPS", ""),
+    ("Leg raises", "CORE", "LEG_LIFTS", ""),
+    ("Plank", "PLANK", "PLANK", "sec"),
+)
+CORE_ROUTINE = tuple((*exercise, ((0, amount),), 0)
+                     for round_sizes in ((16, 20, 16, 20, 16, 20), (12, 32, 12, 20, 14, 30))
+                     for exercise, amount in zip(CORE_ROUND, round_sizes)) + (
+    ("Cobra stretch", "WARM_UP", "COBRA", "sec", ((0, 30),), 0),
+    ("Lower-back twist, left", "WARM_UP", "SPINAL_TWIST", "sec", ((0, 30),), 0),
+    ("Lower-back twist, right", "WARM_UP", "SPINAL_TWIST", "sec", ((0, 30),), 0),
+)
 POUND_KG = 0.45359237
 
 
@@ -65,20 +81,20 @@ def strength_progress(client, rows, checkpoint, previous):
     return {"through": checkpoint, "increases": weights}
 
 
-def strength_sessions(config, now, sessions, busy, existing, suppressed, increases):
+def strength_sessions(config, now, sessions, busy, existing, suppressed, increases, core_visit=0):
     from destinations import google_time, private
 
     today = now.date()
     first = today - today.weekday() * DAY
     options = config.get("strength_preview", {})
-    minutes = options.get("duration_minutes", 45)
-    buffers = (options.get("before_minutes", 0), options.get("after_minutes", 0))
+    minutes = 15 if core_visit else options.get("duration_minutes", 45)
+    buffers = (0, 0) if core_visit else (options.get("before_minutes", 0), options.get("after_minutes", 0))
     weekdays = options.get("weekday_times", ["17:30", "18:30"])
     weekends = options.get("weekend_times", ["16:00"])
     race_days = [date.fromisoformat(r["date"]) for r in config["races"].values()]
     reserved = [*busy, *(booking_window(s) for s in sessions if s.start)]
     old = {private(event).get("slot"): event for event in existing}
-    routine = tuple((name, category, exercise, unit,
+    routine = CORE_ROUTINE if core_visit else tuple((name, category, exercise, unit,
                      tuple((weight + increases.get(exercise, 0), reps) for weight, reps in sets), rest)
                     for name, category, exercise, unit, sets, rest in ROUTINE)
     notes = "\n".join(f"{name} — " + " / ".join(
@@ -89,7 +105,7 @@ def strength_sessions(config, now, sessions, busy, existing, suppressed, increas
     end = plan_end(config)
     for week in range(0, (end - first).days // 7 + 1):
         monday = first + week * 7 * DAY
-        key = f"{monday}-strength"
+        key = f"{monday}-core-{core_visit}-strength" if core_visit else f"{monday}-strength"
         if key in suppressed:
             continue
         if event := old.get(key):
@@ -104,6 +120,9 @@ def strength_sessions(config, now, sessions, busy, existing, suppressed, increas
                 day = monday + offset * DAY
                 if day <= today or day < start or day > end or any(abs((day - race).days) <= 1 for race in race_days):
                     continue
+                if core_visit and any(s.sport == "strength" and abs((s.day - day).days) <
+                                      (2 if s.title == CORE_TITLE else 1) for s in sessions):
+                    continue
                 hard = sum(abs((s.day - day).days) <= 1 and (s.minutes >= 75 or "race-effort" in s.title.lower())
                            for s in sessions if s.start)
                 for priority, value in enumerate(weekends if offset >= 5 else weekdays):
@@ -116,8 +135,12 @@ def strength_sessions(config, now, sessions, busy, existing, suppressed, increas
         if candidates:
             _, _, active = min(candidates)
             number = (monday - (start - start.weekday() * DAY)).days // 7 + 1
-            yield Session(key, active.date(), "strength", GYM_TITLE, minutes, notes, start=active,
-                          buffers=buffers, prefix=workout_prefix(number - 1, "strength", 1), strength_sets=routine)
+            title = CORE_TITLE if core_visit else GYM_TITLE
+            prefix = workout_prefix(number - 1, "strength", core_visit or 1)
+            if core_visit:
+                prefix = prefix.replace(".Gym.", ".Core.")
+            yield Session(key, active.date(), "strength", title, minutes, notes, start=active,
+                          buffers=buffers, prefix=prefix, strength_sets=routine)
 
 
 def strength_preview(config, now, checkpoint, sessions, busy):
