@@ -12,13 +12,13 @@ MINIMUM_VISITS = 1
 # Each exercise records its machine units, individual sets and inter-set rest.
 ROUTINE = (
     ("Smith machine bench press", "BENCH_PRESS", "SMITH_MACHINE_BENCH_PRESS", "lb", ((100, 12),) * 3, 45),
-    ("Seated V-grip cable row", "ROW", "SEATED_CABLE_ROW", "lb", ((60, 12), (60, 10), (60, 8)), 45),
+    ("Seated V-grip cable row", "ROW", "V_GRIP_CABLE_ROW", "lb", ((60, 12), (60, 10), (60, 8)), 45),
     ("Dumbbell shoulder press", "SHOULDER_PRESS", "DUMBBELL_SHOULDER_PRESS", "lb", ((20, 10), (20, 10), (20, 8)), 45),
-    ("Cable face pull", "SHOULDER_STABILITY", "FACE_PULL", "lb", ((60, 11), (60, 11), (60, 12)), 45),
-    ("Lat pulldown", "PULL_UP", "LAT_PULL_DOWN", "lb", ((70, 14), (80, 12), (80, 8)), 30),
+    ("Cable face pull", "ROW", "FACE_PULL", "lb", ((60, 11), (60, 11), (60, 12)), 45),
+    ("Lat pulldown", "PULL_UP", "LAT_PULLDOWN", "lb", ((70, 14), (80, 12), (80, 8)), 30),
     ("Dumbbell biceps curl", "CURL", "DUMBBELL_BICEPS_CURL", "kg", ((10, 10),) * 3, 0),
     ("Rope triceps extension", "TRICEPS_EXTENSION", "ROPE_PRESSDOWN", "lb", ((30, 12),) * 3, 90),
-    ("Ab-wheel rollout", "PLANK", "AB_WHEEL_ROLLOUT", "", ((0, 10),) * 3, 0),
+    ("Ab-wheel rollout", "CORE", "AB_WHEEL_ROLLOUT", "", ((0, 10),) * 3, 0),
     ("Side plank", "PLANK", "SIDE_PLANK", "sec", ((0, 30),) * 3, 0),
     ("Crunch", "CRUNCH", "CRUNCH", "", ((0, 10), (0, 3), (0, 2)), 60),
     ("Dumbbell squat", "SQUAT", "DUMBBELL_SQUAT", "kg", ((20, 10),) * 3, 60),
