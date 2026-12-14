@@ -18,7 +18,7 @@ ROUTINE = (
     ("Lat pulldown", "PULL_UP", "LAT_PULLDOWN", "lb", ((70, 14), (80, 12), (80, 8)), 30),
     ("Dumbbell biceps curl", "CURL", "DUMBBELL_BICEPS_CURL", "kg", ((10, 10),) * 3, 0),
     ("Rope triceps extension", "TRICEPS_EXTENSION", "ROPE_PRESSDOWN", "lb", ((30, 12),) * 3, 90),
-    ("Ab-wheel rollout", "CORE", "AB_WHEEL_ROLLOUT", "", ((0, 10),) * 3, 0),
+    ("Ab-wheel rollout", "CORE", "BARBELL_ROLLOUT", "", ((0, 10),) * 3, 0),
     ("Side plank", "PLANK", "SIDE_PLANK", "sec", ((0, 30),) * 3, 0),
     ("Crunch", "CRUNCH", "CRUNCH", "", ((0, 10), (0, 3), (0, 2)), 60),
     ("Dumbbell squat", "SQUAT", "DUMBBELL_SQUAT", "kg", ((20, 10),) * 3, 60),
