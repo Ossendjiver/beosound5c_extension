@@ -15,7 +15,7 @@ from destinations import (CalendarWatch, GarminWorkouts, GoogleCalendar, SCOPE, 
 from plan import Activity, DAY, SPORTS, build_plan, from_garmin, place_sessions, plan_end
 from race_estimates import EVIDENCE_DAYS, HISTORY_DAYS, refresh_estimates
 from training_level import refresh_training_level
-from strength_preview import strength_preview
+from strength_preview import strength_preview, strength_progress, strength_sessions
 from training_status import planned_overload, training_history
 from training_speed import BASE, GOALS, LIMITS, pace_string, review_baselines, session_target
 from training_weather import daily_forecast
@@ -268,8 +268,21 @@ def run_sync(config, state, apply):
         busy, existing_races = (calendar.availability(today, desired_end, config, days_off=days_off)
                                 if today <= desired_end else ([], set()))
         sessions = place_sessions(planned, config, now, busy, preferences, days_off)
+        skipped = len(planned) - len(sessions)
+        if config.get("weekly_gym", False):
+            progression_path = state / "gym-progression.json"
+            progression = json.loads(progression_path.read_text()) if progression_path.exists() else {}
+            try:
+                progression = strength_progress(garmin, rows, speeds["through"], progression)
+                if apply:
+                    save_state(progression_path, json.dumps(progression))
+            except Exception as error:
+                print(f"Gym progression refresh failed ({type(error).__name__}); retaining weights.")
+            gym_sessions = list(strength_sessions(config, now, sessions, busy, legs, suppressed,
+                                                  progression.get("increases", {})))
+            sessions = sorted([*sessions, *gym_sessions], key=lambda s: (s.day, s.start is None, s.start))
         print(f"{len(rows)} Garmin activities read. {len(sessions)} future sessions and races. "
-              f"{len(planned) - len(sessions)} sessions skipped due to calendar conflicts.")
+              f"{skipped} sessions skipped due to calendar conflicts.")
         if config.get("strength_preview", {}).get("enabled"):
             gym_path = state / "strength-preview.json"
             gym = json.loads(gym_path.read_text()) if apply and gym_path.exists() else {}
@@ -296,7 +309,10 @@ def run_sync(config, state, apply):
             save_state(horizon_file, desired_end.isoformat())
         calendar.reconcile([s for s in sessions if s.key not in existing_races], first, events, watch, edited)
         forecast = daily_forecast(config, now, state / "training-forecast.json", save_state)
-        status, slots = training_history(config, now, history, legs, sessions, suppressed, previous, forecast)
+        endurance_legs = [event for event in legs if not private(event).get("slot", "").endswith("-strength")]
+        endurance_sessions = [session for session in sessions if session.sport != "strength"]
+        status, slots = training_history(config, now, history, endurance_legs, endurance_sessions,
+                                         suppressed, previous, forecast)
         try:
             updated_estimates = refresh_estimates(garmin, today, rows, estimates)
             if updated_estimates != estimates:

@@ -42,6 +42,7 @@ class Session:
     speed_baseline: float | None = None
     goal_speed: float | None = None
     race_goal_speed: float | None = None
+    strength_sets: tuple = ()
 
 
 def workout_title(session):
@@ -74,7 +75,7 @@ def booking_window(session):
 
 def workout_prefix(week, sport, sequence):
     total, number = (12, week + 1) if week < 12 else (3, week - 11)
-    label = {"swimming": "Swim", "cycling": "Bike", "running": "Run"}[sport]
+    label = {"swimming": "Swim", "cycling": "Bike", "running": "Run", "strength": "Gym"}[sport]
     return f"{total:02d}.{number:02d}.{label}.{sequence:02d}"
 
 

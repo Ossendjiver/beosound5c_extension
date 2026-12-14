@@ -3,6 +3,7 @@ from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
 from hashlib import sha256
 from json import dumps, loads
+from itertools import groupby
 import re
 from urllib.parse import quote
 
@@ -13,7 +14,7 @@ from training_speed import session_target
 OWNER = "bs5c-triathlon"
 CALENDAR_COLOR = "4"  # Flamingo (Flamant rose)
 SCOPE = ["https://www.googleapis.com/auth/calendar.events"]
-PREFIX = re.compile(r"^\d{2}\.\d{2}\.(?:Swim|Bike|Run)\.\d{2}\b")
+PREFIX = re.compile(r"^\d{2}\.\d{2}\.(?:Swim|Bike|Run|Gym)\.\d{2}\b")
 NOTE_SUFFIX = " · BS5C"
 
 
@@ -485,6 +486,8 @@ def garmin_repeats(specs, steps):
 
 def garmin_body(session, pool_length):
     from garminconnect import workout
+    if session.sport == "strength":
+        return garmin_strength_body(session, workout)
 
     models = {"cycling": workout.CyclingWorkout, "running": workout.RunningWorkout,
               "swimming": workout.SwimmingWorkout}
@@ -542,6 +545,38 @@ def garmin_body(session, pool_length):
         body["estimatedDistanceInMeters"] = sum(amount for _, unit, amount, _ in session.steps
                                                 if unit == "distance")
     body["description"] = f"{prefix}/{digest(body)[:16]}\n{description}"
+    return body
+
+
+def garmin_strength_body(session, workout):
+    from strength_preview import POUND_KG
+
+    steps = []
+    for name, category, exercise, unit, sets, rest in session.strength_sets:
+        remaining = len(sets)
+        for (weight, size), group in groupby(sets):
+            count = len(list(group))
+            remaining -= count
+            weight_kg = round(weight * POUND_KG if unit == "lb" else weight, 3) if weight else None
+            builder = workout.create_strength_timed_step if unit == "sec" else workout.create_strength_exercise_step
+            effort = builder(category, 1, size, exercise_name=exercise, weight_kg=weight_kg,
+                             description=f"{name} · {weight:g} {unit}" if weight else name)
+            group_steps = [effort]
+            if rest and (count > 1 or remaining):
+                group_steps.append(workout.create_strength_rest_step(rest, 2))
+            if count > 1:
+                steps.append(workout.create_repeat_group(count, group_steps, 1,
+                                                         skip_last_rest_step=bool(rest and not remaining)))
+            else:
+                steps.extend(group_steps)
+    instance = workout.StrengthWorkout(
+        workoutName=f"{session.prefix} {workout_title(session)}", description=session.notes,
+        estimatedDurationInSecs=session.minutes * 60, workoutSegments=[])
+    instance.workoutSegments = [workout.WorkoutSegment(segmentOrder=1, sportType=instance.sportType,
+                                                       workoutSteps=steps)]
+    body = instance.to_dict()
+    garmin_step_order(body["workoutSegments"][0]["workoutSteps"])
+    body["description"] = f"{OWNER}/{session.key}/{digest(body)[:16]}\n{session.notes}"
     return body
 
 
