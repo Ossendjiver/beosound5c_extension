@@ -6,6 +6,17 @@ const add = document.querySelector('#add');
 const roles = ['B', 'A', 'H'];
 const sports = ['swimming', 'cycling', 'running'];
 let saved;
+let adjustment;
+const easier = document.querySelector('#easier');
+const harder = document.querySelector('#harder');
+function setIntensity(percent) {
+    adjustment = Math.min(4, Math.max(-4, percent));
+    document.querySelector('#intensity').textContent = adjustment === 0 ? ' Standard ' : ` ${adjustment > 0 ? '+' : ''}${adjustment}% speed `;
+    easier.disabled = adjustment <= -4;
+    harder.disabled = adjustment >= 4;
+}
+easier.onclick = () => setIntensity(adjustment - 2);
+harder.onclick = () => setIntensity(adjustment + 2);
 
 function addRace(key, race = {}) {
     const row = document.querySelector('#race').content.firstElementChild.cloneNode(true);
@@ -33,6 +44,8 @@ function speed(sport, value) {
 
 function render(settings) {
     saved = settings;
+    form.elements.training_mode.value = settings.training_mode;
+    setIntensity(settings.week_adjustment.percent);
     for (const [prefix, group] of [['goal', settings.training_goals], ['base', settings.training_speeds]]) {
         for (const sport of sports) {
             form.elements[`${prefix}-${sport}`].value = sport === 'cycling' ? group[sport] : pace(group[sport]);
@@ -69,6 +82,8 @@ function collect() {
         events[key] = race;
     }
     return {
+        training_mode: value('training_mode'),
+        week_adjustment: {week: saved.week_adjustment.week, percent: adjustment},
         races: events, training_goals: speeds('goal'), training_speeds: speeds('base'),
         load_adjustment: {over_plan_percent: Number(value('over_plan_percent')), high_recovery_hours: Number(value('high_recovery_hours'))},
         pool_length_m: Number(value('pool_length_m')), recovery_days: Number(value('recovery_days')),

@@ -42,19 +42,19 @@ def session_target(session, kind="interval", note=""):
     if sport not in BASE or (sport == "swimming" and kind == "recovery"):
         return None
     standard = session.speed_baseline if session.speed_baseline is not None else BASE[sport]
-    gentle = kind in ("warmup", "recovery", "cooldown")
+    gentle = kind in ("warmup", "cooldown")
     recovery_day = any(text in session.notes.lower() for text in ("recovery", "reduced load"))
     quality = "race effort" in note.lower()
     brick = session.title == "Brick run"
     goal = session.goal_speed
-    half_effort = quality and "70.3" in note
-    race_goal = session.race_goal_speed if quality else None
-    if race_goal is None and half_effort:
-        race_goal = goal
+    race_goal = (session.race_goal_speed or goal) if quality else None
+    factor = 1 + session.pace_adjustment / 100 if kind == "interval" else 1
     if sport == "cycling":
         offsets = (-6, -2) if gentle else (-4, 0) if recovery_day else (0, 3) if quality else (-2, 2)
-        lower, upper = ((race_goal + n for n in (0, 2)) if race_goal is not None
-                        else (standard + n for n in offsets))
+        centre = round((race_goal or standard) * factor, 1)
+        if race_goal is not None:
+            offsets = (0, 2) if "70.3" in note else (-1, 1)
+        lower, upper = (centre + n for n in offsets)
         return SpeedTarget(lower / 3.6, upper / 3.6, f"{speed_string(lower)}–{speed_string(upper)} km/h")
     if sport == "swimming":
         if goal is not None:
@@ -65,8 +65,12 @@ def session_target(session, kind="interval", note=""):
         offsets = ((18, 40) if gentle or recovery_day else (5, 20) if brick else
                    (-10, 0) if quality else (-5, 10))
         length = 1000
-    fast, slow = ((race_goal, race_goal + (5 if sport == "swimming" else 10)) if race_goal is not None
-                  else (standard + n for n in offsets))
+    if race_goal is not None:
+        offsets = (-3, 3) if sport == "swimming" else (-5, 5)
+    elif kind == "recovery" and not recovery_day:
+        offsets = (-5, 5)
+    centre = round((race_goal or standard) / factor)
+    fast, slow = (centre + n for n in offsets)
     unit = "/100 m" if length == 100 else "/km"
     return SpeedTarget(length / slow, length / fast, f"{pace_string(fast)}–{pace_string(slow)} {unit}")
 

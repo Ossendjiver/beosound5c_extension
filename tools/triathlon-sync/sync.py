@@ -33,6 +33,13 @@ LOAD_DEFAULTS = {"over_plan_percent": 20, "high_recovery_hours": 24}
 
 def validate_config(config):
     start = date.fromisoformat(config["start"])
+    if config.get("training_mode", "training") not in ("training", "maintenance"):
+        raise ValueError("Unknown training mode")
+    adjustment = config.get("week_adjustment", {})
+    if adjustment:
+        monday = date.fromisoformat(adjustment["week"])
+        if monday.weekday() or type(adjustment["percent"]) is not int or adjustment["percent"] not in (-4, -2, 0, 2, 4):
+            raise ValueError("Invalid weekly intensity")
     dates = {}
     for key, race in config["races"].items():
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,31}", key):
@@ -98,14 +105,28 @@ def load_config(path):
 
 def browser_settings(path, update=None):
     config = load_config(path)
+    today = datetime.now(ZoneInfo(config["timezone"])).date()
+    monday = (today - today.weekday() * DAY).isoformat()
     if update is not None:
+        update = update.copy()
+        if "week_adjustment" in update:
+            if update["week_adjustment"].get("week") != monday:
+                raise ValueError("Week changed. Reload settings before saving.")
+            config["week_adjustment"] = update.pop("week_adjustment")
+        if "training_mode" in update:
+            config["training_mode"] = update.pop("training_mode")
         if set(update) != set(SETTINGS):
             raise ValueError("Settings are incomplete")
         config = validate_config(config | update)
         save_state(path, json.dumps(config, indent=2) + "\n")
     defaults = {"training_goals": GOALS, "load_adjustment": LOAD_DEFAULTS, "training_speeds": BASE}
-    return {key: defaults[key] | config.get(key, {}) if key in defaults else config[key]
-            for key in SETTINGS}
+    result = {key: defaults[key] | config.get(key, {}) if key in defaults else config[key]
+              for key in SETTINGS}
+    adjustment = config.get("week_adjustment", {})
+    result["training_mode"] = config.get("training_mode", "training")
+    result["week_adjustment"] = (adjustment if adjustment.get("week") == monday
+                                 else {"week": monday, "percent": 0})
+    return result
 
 
 @contextmanager
@@ -268,6 +289,12 @@ def run_sync(config, state, apply):
         busy, existing_races = (calendar.availability(today, desired_end, config, days_off=days_off)
                                 if today <= desired_end else ([], set()))
         sessions = place_sessions(planned, config, now, busy, preferences, days_off)
+        adjustment = config.get("week_adjustment", {})
+        if adjustment.get("week") == (today - today.weekday() * DAY).isoformat():
+            sunday = today + (6 - today.weekday()) * DAY
+            sessions = [replace(s, pace_adjustment=adjustment["percent"])
+                        if s.sport in SPORTS and s.start and s.start > now and s.day <= sunday
+                        else s for s in sessions]
         skipped = len(planned) - len(sessions)
         if config.get("weekly_gym", False):
             progression_path = state / "gym-progression.json"

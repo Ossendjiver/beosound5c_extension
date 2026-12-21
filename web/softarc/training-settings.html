@@ -26,6 +26,18 @@
   <h1>Training settings</h1>
   <form id="settings">
     <section>
+      <h2>Upcoming workouts</h2>
+      <label>Mode<select name="training_mode">
+        <option value="training">Training · race-effort blocks</option>
+        <option value="maintenance">Maintenance · steady aerobic work</option>
+      </select></label>
+      <p>Adjust swim, bike and run speed through Sunday. Warm-ups, recoveries and cool-downs keep their usual targets.</p>
+      <button type="button" id="easier" disabled>− Easier</button>
+      <output id="intensity" aria-live="polite"></output>
+      <button type="button" id="harder" disabled>+ Harder</button>
+      <p>Save settings below to apply on the next hourly sync. The speed adjustment resets Monday.</p>
+    </section>
+    <section>
       <h2>Performance goals</h2>
       <div class="grid">
         <label>Steady pool pace (mm:ss / 100 m)<input name="goal-swimming" required></label>

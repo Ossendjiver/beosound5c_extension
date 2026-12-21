@@ -43,6 +43,7 @@ class Session:
     goal_speed: float | None = None
     race_goal_speed: float | None = None
     strength_sets: tuple = ()
+    pace_adjustment: int = 0
 
 
 def workout_title(session):
@@ -311,7 +312,9 @@ def build_plan(config, today, history, moves=None, *, overload=False):
                    and ((week in QUALITY_WEEKS and label == "build" and
                          (trend.recent_count >= 2 or day > today + 10 * DAY))
                         or label == "70.3 taper"))
-        if quality:
+        training = config.get("training_mode", "training") == "training"
+        structured = quality and training
+        if structured:
             title = "Bike race-effort intervals" if sport == "cycling" else "Run race-effort intervals"
         block = f"Week {week + 1} of 12" if week < 12 else f"70.3 lead-in · Week {week - 11}"
         notes = f"{block} · {label.capitalize()}."
@@ -320,11 +323,18 @@ def build_plan(config, today, history, moves=None, *, overload=False):
         if return_days <= 7:
             notes += " Easy return after a manually scheduled setback."
         open_water = weekday == 0 and week in OPEN_WATER_WEEKS and not reduced and label != "recovery"
-        effort = race_effort(week, sport, label) if quality else None
+        effort = race_effort(week, sport, label) if structured else None
         next_key = next((races[when] for when in race_dates if when > day), None)
-        effort_key = ("H" if half and day < half and (open_water or (effort and "70.3" in effort[2]))
-                      else next_key)
+        effort_key = "H" if open_water and half and day < half else next_key
+        if effort and next_key:
+            distance = "70.3" if next_key == "H" else "Olympic"
+            effort = (*effort[:2], f"Controlled {distance} race effort")
         race_goal = config["races"].get(effort_key, {}).get("goals", {}).get(sport)
+        if effort or (open_water and training):
+            race_goal = race_goal or config.get("training_goals", {}).get(sport)
+        if not training:
+            race_goal = None
+            notes += " Maintenance · conversational effort."
         if sport == "swimming":
             easy = label != "build" or reduced
             steps = swim_steps(value, weekday == 0 and not open_water, easy)
@@ -340,7 +350,7 @@ def build_plan(config, today, history, moves=None, *, overload=False):
                     steps = tuple((kind, unit, amount, "Controlled swim race effort" if kind == "interval" else note)
                                   for kind, unit, amount, note in steps)
                 notes += (" Join a supervised session or an organised group. Practise sighting,"
-                          " buoy turns and a sustained controlled 70.3 effort. Use the pool"
+                          " buoy turns and sustained swimming. Use the pool"
                           " sets below when a group or suitable conditions are unavailable.")
         else:
             minutes = max(10, round(value))
