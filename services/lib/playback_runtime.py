@@ -53,7 +53,7 @@ class Runtime:
         path = Path(os.getenv('BS5C_PLAYBACK_ROUTES','/etc/beosound5c/playback-routing.json'))
         routes = json.loads(path.read_text())['rooms']
         self.entities = {route.get('entity') for entries in routes.values() for route in entries.values() if route.get('entity')}
-        self.entities.update({'input_boolean.homemedia_routing_active','binary_sensor.home_media_bridge_routing_active','input_boolean.kodi_mass_interlock'})
+        self.entities.update({'input_boolean.homemedia_routing_active','binary_sensor.home_media_bridge_routing_active'})
         self.state_slots = asyncio.Semaphore(4)
         self.lease = HALease(session,ha_base,ha_headers,service._background)
         self.coordinator = Coordinator(Store(service.model.db),routes,self.command,self.ha_states,self.actuator,self.lease,audio_sync=self.sync_audio)

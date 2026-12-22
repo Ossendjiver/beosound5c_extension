@@ -152,9 +152,6 @@ class SpeakerStart:
     async def _route(self, target, command):
         if not await self._all_off():
             raise SpeakerStartError("A playback device turned on. Cancel and start playback again.")
-        interlock = await self._ha("/states/input_boolean.kodi_mass_interlock")
-        if interlock.get("state") != "off":
-            raise SpeakerStartError("The Kodi playback interlock is active.")
         if target.get("cinema"):
             speaker = await self._ha("/states/script.homemedia_speaker_control")
             if speaker.get("state") not in {"off", "on"}:

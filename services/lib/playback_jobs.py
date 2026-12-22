@@ -259,9 +259,6 @@ class Coordinator:
         target = self.route(intent["target"]); operation = intent["operation"]
         s = await self.snapshot.get(fresh=True)
         require_music(target.player_id, s)
-        interlock=s["ha"].get("input_boolean.kodi_mass_interlock")
-        if interlock is None or interlock.get("state") != "off":
-            raise InvalidIntent("Kodi owns or may own the audio route; stop it before routing music")
         if operation in {"transfer", "join"}:
             source = self.route(intent["source"])
             require_music(source.player_id, s)

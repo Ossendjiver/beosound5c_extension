@@ -24,7 +24,6 @@ class Fake:
         self.rows={'link':[dict(queue_item_id='a',uri='tidal://1'),dict(queue_item_id='b',uri='tidal://2')], 'cast':[],'phone':[]}
         self.queues=[dict(queue_id=x,state='playing' if x=='link' else 'idle',current_item={'queue_item_id':'a'} if x=='link' else {}) for x in ['link','cast','phone']]
         self.ha=[dict(entity_id='media_player.'+x,state='on' if x=='lounge' else 'off',attributes={'source':'LINK','source_list':['LINK','A.AUX']}) for x in ['lounge','bedroom','ensuite']]
-        self.ha.append(dict(entity_id='input_boolean.kodi_mass_interlock',state='off',attributes={}))
         self.routes={x:{'primary':dict(player_id='link',entity='media_player.'+x,source='LINK',shared=True)} for x in ['lounge','bedroom','ensuite']}
         self.routes['kitchen']={'primary':dict(player_id='cast')}
         self.store=Store(sqlite3.connect(':memory:'))
@@ -167,9 +166,12 @@ async def test_alternate_input_listener_also_protects_shared_queue():
     assert (await f.run())['status']=='failed';assert not f.mutations()
 
 @pytest.mark.asyncio
-async def test_unknown_interlock_blocks_before_any_command():
-    f=Fake();f.ha[-1]['state']='unavailable'
-    assert (await f.run())['status']=='failed';assert not f.actions and not f.mutations()
+@pytest.mark.parametrize("kodi_context", ["on", "unavailable"])
+async def test_global_kodi_context_does_not_block_music_transfer(kodi_context):
+    f = Fake()
+    f.ha.append(dict(entity_id="input_boolean.kodi_mass_interlock", state=kodi_context))
+    assert (await f.run())["status"] == "succeeded"
+    assert [name for name, _ in f.mutations()] == ["player_queues/transfer"]
 
 @pytest.mark.asyncio
 async def test_already_joined_native_room_is_noop():
